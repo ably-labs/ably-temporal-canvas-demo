@@ -1,18 +1,22 @@
-import type { PointerEvent } from 'react';
 import { readableTextColor, type Shape } from '../../shared/canvas';
 
 interface Props {
   shape: Shape;
+  /** Selected with the select tool. */
   selected: boolean;
-  onPointerDown(event: PointerEvent): void;
+  /** Hovered or targeted with the AI tool. */
+  aiHighlight: boolean;
+  cursor?: string;
 }
 
-export function ShapeView({ shape, selected, onPointerDown }: Props) {
+/** Draws one shape. The canvas handles pointer events, and finds the shape by `data-shape-id`. */
+export function ShapeView({ shape, selected, aiHighlight, cursor }: Props) {
   const { x, y, width, height, color } = shape;
   const common = {
     fill: color,
-    stroke: selected ? '#7c3aed' : 'rgba(15, 23, 42, 0.18)',
-    strokeWidth: selected ? 3 : 1,
+    stroke: aiHighlight ? '#a855f7' : selected ? '#2563eb' : 'rgba(15, 23, 42, 0.18)',
+    strokeWidth: aiHighlight || selected ? 3 : 1,
+    strokeDasharray: aiHighlight ? '7 5' : undefined,
     style: { transition: 'fill 250ms ease' },
   };
 
@@ -50,8 +54,8 @@ export function ShapeView({ shape, selected, onPointerDown }: Props) {
       data-x={shape.x}
       data-y={shape.y}
       data-selected={selected}
-      onPointerDown={onPointerDown}
-      style={{ cursor: 'grab' }}
+      data-ai-highlight={aiHighlight}
+      style={{ cursor }}
     >
       {outline}
       {shape.text && (

@@ -1,8 +1,21 @@
 # Shared canvas with Ably and Temporal
 
-A small collaborative canvas. People add, move and recolour shapes together, and anyone can click a
-shape or an empty spot and ask an AI agent to change the canvas. The agent edits the same live state
-that people do, and its reply streams to everyone on the canvas.
+A small collaborative canvas. People add, move and recolour shapes together, and anyone can point at
+a shape or an empty spot and ask an AI agent to change the canvas. The agent edits the same live
+state that people do, and its reply streams to everyone on the canvas.
+
+## Using the canvas
+
+The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool has a shortcut key.
+
+| Tool | Key | What it does |
+| --- | --- | --- |
+| Select | `V` | Click a shape to select it, drag to move it. A panel over the canvas sets its fill and label, brings it to the front or deletes it. `Delete` removes the selection. |
+| Rectangle, Ellipse, Triangle, Sticky note | `R`, `O`, `T`, `N` | Click to place a shape of the default size, or drag to draw one. The tool then returns to Select with the new shape selected. |
+| Ask AI | `A` | Click a shape or an empty spot to open a prompt for the agent about it, with suggested prompts. The tool stays active for the next request. |
+
+`Esc` closes the prompt, then returns to Select, then clears the selection. The box under the agent
+feed asks about the whole canvas.
 
 ## What uses what
 

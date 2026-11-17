@@ -49,8 +49,8 @@ export function AgentPanel({ turns, busy, onAsk }: Props) {
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {turns.length === 0 && (
           <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-500">
-            Click a shape or an empty spot on the canvas and ask the agent to change something. Everyone on the canvas sees
-            the request, the reply and the edits as they happen.
+            Choose Ask AI in the toolbar, then click a shape or an empty spot to ask the agent about it. Everyone on the
+            canvas sees the request, the reply and the edits as they happen.
           </p>
         )}
         {turns.map((turn) => (

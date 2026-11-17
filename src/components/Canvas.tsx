@@ -1,11 +1,13 @@
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { CANVAS_HEIGHT, CANVAS_WIDTH, clamp, type Shape, type ShapeKind } from '../../shared/canvas';
+import { CANVAS_HEIGHT, CANVAS_WIDTH, clamp, nextZ, type Shape, type ShapeKind } from '../../shared/canvas';
 import type { PromptTarget } from '../../shared/protocol';
 import { type CanvasApi, DEFAULT_SHAPE_SIZE } from '../hooks/useCanvas';
 import type { Identity } from '../lib/identity';
-import { CanvasPopover } from './CanvasPopover';
+import { type AiTarget, AiTooltip } from './AiTooltip';
 import { CursorLayer, useLiveCursors } from './Cursors';
 import { ShapeView } from './ShapeView';
+import { StylePanel } from './StylePanel';
+import { isShapeTool, type Tool, Toolbar, toolForKey } from './Toolbar';
 
 interface Props {
   api: CanvasApi;
@@ -13,8 +15,7 @@ interface Props {
   onAsk(text: string, target: PromptTarget): void;
 }
 
-export type Selection = { type: 'shape'; shapeId: string } | { type: 'point'; x: number; y: number } | null;
-
+/** A shape being moved with the select tool. */
 interface Drag {
   shapeId: string;
   /** Pointer offset from the shape's top-left corner, in canvas units. */
@@ -25,16 +26,46 @@ interface Drag {
   moved: boolean;
 }
 
+/** A shape being drawn with a shape tool: the pointer went down at `start` and is now at `end`. */
+interface Draft {
+  kind: ShapeKind;
+  start: { x: number; y: number };
+  end: { x: number; y: number };
+}
+
 const DRAG_THRESHOLD = 3;
 const WRITE_INTERVAL_MS = 40;
+/** A press that moves less than this places a shape of the default size instead of drawing one. */
+const MIN_DRAWN_SIZE = 12;
+
+const AI_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#8b5cf6" stroke="#fff" stroke-width="1.2" d="M12 2l1.9 5.6a3 3 0 0 0 1.9 1.9L21.4 11.4a.6.6 0 0 1 0 1.2l-5.6 1.9a3 3 0 0 0-1.9 1.9L12 22l-1.9-5.6a3 3 0 0 0-1.9-1.9l-5.6-1.9a.6.6 0 0 1 0-1.2l5.6-1.9a3 3 0 0 0 1.9-1.9L12 2z"/></svg>',
+)}") 12 12, pointer`;
+
+/** The rectangle a draft covers, kept inside the canvas. */
+function draftBounds(draft: Draft): Pick<Shape, 'x' | 'y' | 'width' | 'height'> {
+  const x = Math.round(Math.min(draft.start.x, draft.end.x));
+  const y = Math.round(Math.min(draft.start.y, draft.end.y));
+  return {
+    x,
+    y,
+    width: Math.round(Math.abs(draft.end.x - draft.start.x)),
+    height: Math.round(Math.abs(draft.end.y - draft.start.y)),
+  };
+}
 
 export function Canvas({ api, identity, onAsk }: Props) {
   const { canvas, ready, addShape, updateShape, removeShape } = api;
   const svgRef = useRef<SVGSVGElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
-  const [selection, setSelection] = useState<Selection>(null);
+  const [tool, setTool] = useState<Tool>('select');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [aiTarget, setAiTarget] = useState<AiTarget | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [newShapeColor, setNewShapeColor] = useState(identity.color);
   const lastWrite = useRef(0);
   const { cursors, setCursor } = useLiveCursors(identity);
 
@@ -50,54 +81,105 @@ export function Canvas({ api, identity, onAsk }: Props) {
   const toCanvas = useCallback((event: { clientX: number; clientY: number }) => {
     const rect = svgRef.current!.getBoundingClientRect();
     return {
-      x: ((event.clientX - rect.left) / rect.width) * CANVAS_WIDTH,
-      y: ((event.clientY - rect.top) / rect.height) * CANVAS_HEIGHT,
+      x: clamp(((event.clientX - rect.left) / rect.width) * CANVAS_WIDTH, 0, CANVAS_WIDTH),
+      y: clamp(((event.clientY - rect.top) / rect.height) * CANVAS_HEIGHT, 0, CANVAS_HEIGHT),
     };
   }, []);
 
-  const selectedShape = selection?.type === 'shape' ? canvas.shapes.find((shape) => shape.id === selection.shapeId) : undefined;
+  const findShape = (id: string | null | undefined) => (id ? canvas.shapes.find((shape) => shape.id === id) : undefined);
+  const selectedShape = findShape(selectedId);
+  const aiShape = aiTarget?.type === 'shape' ? findShape(aiTarget.shapeId) : undefined;
+
+  const chooseTool = useCallback(
+    (next: Tool) => {
+      setTool(next);
+      setDraft(null);
+      setDrag(null);
+      // Switching to the AI tool with a shape selected asks about that shape straight away.
+      setAiTarget(next === 'ai' && selectedId ? { type: 'shape', shapeId: selectedId } : null);
+      if (next !== 'select') setSelectedId(null);
+    },
+    [selectedId],
+  );
 
   // Drop the selection when someone else, or the agent, deletes the selected shape. A shape this
   // client has just added is selected before LiveObjects echoes it back, so wait until it was seen.
   const seenSelected = useRef<string | null>(null);
   useEffect(() => {
-    if (selection?.type !== 'shape') return;
+    if (!selectedId) return;
     if (selectedShape) seenSelected.current = selectedShape.id;
-    else if (seenSelected.current === selection.shapeId) setSelection(null);
-  }, [selection, selectedShape]);
+    else if (seenSelected.current === selectedId) setSelectedId(null);
+  }, [selectedId, selectedShape]);
+
+  // The same for the shape the AI tooltip is about.
+  useEffect(() => {
+    if (aiTarget?.type === 'shape' && ready && !aiShape) setAiTarget(null);
+  }, [aiTarget, aiShape, ready]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      if (event.key === 'Escape') setSelection(null);
-      if ((event.key === 'Delete' || event.key === 'Backspace') && selection?.type === 'shape') {
-        removeShape(selection.shapeId);
-        setSelection(null);
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === 'Escape') {
+        if (aiTarget) setAiTarget(null);
+        else if (tool !== 'select') chooseTool('select');
+        else setSelectedId(null);
+        return;
       }
+      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId) {
+        removeShape(selectedId);
+        setSelectedId(null);
+        return;
+      }
+      const shortcut = toolForKey(event.key);
+      if (shortcut) chooseTool(shortcut);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selection, removeShape]);
+  }, [tool, aiTarget, selectedId, chooseTool, removeShape]);
 
-  const onShapePointerDown = (event: ReactPointerEvent, shape: Shape) => {
-    if (event.button !== 0) return;
-    event.stopPropagation();
+  const shapeIdAt = (event: ReactPointerEvent): string | null =>
+    (event.target as Element).closest('[data-shape-id]')?.getAttribute('data-shape-id') ?? null;
+
+  const capturePointer = (event: ReactPointerEvent) => {
     try {
-      // Keep receiving the drag when the pointer leaves the canvas.
+      // Keep receiving the gesture when the pointer leaves the canvas.
       svgRef.current?.setPointerCapture(event.pointerId);
     } catch {
       // The pointer is already gone, for example after a synthetic click.
     }
+  };
+
+  const onPointerDown = (event: ReactPointerEvent) => {
+    if (event.button !== 0) return;
     const point = toCanvas(event);
-    setDrag({ shapeId: shape.id, offsetX: point.x - shape.x, offsetY: point.y - shape.y, x: shape.x, y: shape.y, moved: false });
+    const shape = findShape(shapeIdAt(event));
+
+    if (tool === 'ai') {
+      setAiTarget(shape ? { type: 'shape', shapeId: shape.id } : { type: 'point', x: Math.round(point.x), y: Math.round(point.y) });
+      return;
+    }
+    capturePointer(event);
+    if (isShapeTool(tool)) {
+      setDraft({ kind: tool, start: point, end: point });
+      return;
+    }
+    if (shape) {
+      setSelectedId(shape.id);
+      setDrag({ shapeId: shape.id, offsetX: point.x - shape.x, offsetY: point.y - shape.y, x: shape.x, y: shape.y, moved: false });
+    } else {
+      setSelectedId(null);
+    }
   };
 
   const onPointerMove = (event: ReactPointerEvent) => {
     const point = toCanvas(event);
     setCursor(point);
+    if (tool === 'ai') setHoveredId(shapeIdAt(event));
+    if (draft) return setDraft({ ...draft, end: point });
     if (!drag) return;
-    const shape = canvas.shapes.find((candidate) => candidate.id === drag.shapeId);
+    const shape = findShape(drag.shapeId);
     if (!shape) return setDrag(null);
     const x = Math.round(clamp(point.x - drag.offsetX, 0, CANVAS_WIDTH - shape.width));
     const y = Math.round(clamp(point.y - drag.offsetY, 0, CANVAS_HEIGHT - shape.height));
@@ -110,110 +192,151 @@ export function Canvas({ api, identity, onAsk }: Props) {
     }
   };
 
-  const onPointerUp = () => {
-    if (!drag) return;
-    if (drag.moved) updateShape(drag.shapeId, { x: drag.x, y: drag.y });
-    setSelection({ type: 'shape', shapeId: drag.shapeId });
-    setDrag(null);
-  };
-
-  const onBackgroundPointerDown = (event: ReactPointerEvent) => {
-    if (event.button !== 0) return;
-    const point = toCanvas(event);
-    setSelection(selection ? null : { type: 'point', x: Math.round(point.x), y: Math.round(point.y) });
-  };
-
-  const addShapeAt = (kind: ShapeKind, point: { x: number; y: number }, color: string) => {
-    const size = DEFAULT_SHAPE_SIZE[kind];
+  const finishDraft = (finished: Draft) => {
+    const drawn = draftBounds(finished);
+    const wasDrawn = drawn.width >= MIN_DRAWN_SIZE && drawn.height >= MIN_DRAWN_SIZE;
+    const size = wasDrawn ? { width: drawn.width, height: drawn.height } : DEFAULT_SHAPE_SIZE[finished.kind];
+    // A click places the default size centred on the pointer. A drag uses the drawn rectangle.
+    const origin = wasDrawn ? drawn : { x: finished.start.x - size.width / 2, y: finished.start.y - size.height / 2 };
     const id = addShape({
-      kind,
+      kind: finished.kind,
       ...size,
-      x: Math.round(clamp(point.x - size.width / 2, 0, CANVAS_WIDTH - size.width)),
-      y: Math.round(clamp(point.y - size.height / 2, 0, CANVAS_HEIGHT - size.height)),
-      color,
-      text: kind === 'note' ? 'Note' : '',
+      x: Math.round(clamp(origin.x, 0, CANVAS_WIDTH - size.width)),
+      y: Math.round(clamp(origin.y, 0, CANVAS_HEIGHT - size.height)),
+      color: newShapeColor,
+      text: finished.kind === 'note' ? 'Note' : '',
     });
-    setSelection({ type: 'shape', shapeId: id });
+    // Like tldraw and Excalidraw: after one shape, return to the select tool with it selected.
+    setTool('select');
+    setSelectedId(id);
+  };
+
+  const onPointerUp = () => {
+    if (draft) {
+      finishDraft(draft);
+      setDraft(null);
+    }
+    if (drag) {
+      if (drag.moved) updateShape(drag.shapeId, { x: drag.x, y: drag.y });
+      setDrag(null);
+    }
   };
 
   const positioned = (shape: Shape): Shape => (drag?.shapeId === shape.id ? { ...shape, x: drag.x, y: drag.y } : shape);
 
+  const ask = (text: string) => {
+    if (!aiTarget) return;
+    onAsk(text, aiTarget);
+    setAiTarget(null);
+  };
+
+  const canvasCursor = tool === 'ai' ? AI_CURSOR : isShapeTool(tool) ? 'crosshair' : drag?.moved ? 'grabbing' : 'default';
+  const draftShape: Shape | null =
+    draft && draftBounds(draft).width >= 2 && draftBounds(draft).height >= 2
+      ? { id: 'draft', kind: draft.kind, ...draftBounds(draft), color: newShapeColor, text: '', z: 0 }
+      : null;
+  const showStylePanel = !drag?.moved && !draft && ((tool === 'select' && selectedShape) || isShapeTool(tool));
+
   return (
-    <div className="flex h-full w-full items-center justify-center">
-      <div
-        ref={frameRef}
-        className="relative max-h-full w-full overflow-visible rounded-xl shadow-lg ring-1 ring-slate-300"
-        style={{ aspectRatio: `${CANVAS_WIDTH} / ${CANVAS_HEIGHT}`, maxWidth: `calc((100vh - 7rem) * ${CANVAS_WIDTH / CANVAS_HEIGHT})` }}
-      >
-        <svg
-          ref={svgRef}
-          viewBox={`0 0 ${CANVAS_WIDTH} ${CANVAS_HEIGHT}`}
-          className="block h-full w-full touch-none select-none rounded-xl"
-          style={{ backgroundColor: canvas.background, cursor: drag?.moved ? 'grabbing' : 'crosshair' }}
-          data-testid="canvas"
-          data-ready={ready}
-          data-background={canvas.background}
-          onPointerMove={onPointerMove}
-          onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
+    <div className="flex h-full w-full flex-col items-center gap-3">
+      <Toolbar tool={tool} onChange={chooseTool} />
+
+      <div className="flex min-h-0 w-full flex-1 items-center justify-center">
+        <div
+          ref={frameRef}
+          className="relative max-h-full w-full overflow-visible rounded-xl shadow-lg ring-1 ring-slate-300"
+          style={{ aspectRatio: `${CANVAS_WIDTH} / ${CANVAS_HEIGHT}`, maxWidth: `calc((100vh - 11rem) * ${CANVAS_WIDTH / CANVAS_HEIGHT})` }}
         >
-          <rect width={CANVAS_WIDTH} height={CANVAS_HEIGHT} fill="transparent" onPointerDown={onBackgroundPointerDown} />
-          {canvas.shapes.map((stored) => {
-            const shape = positioned(stored);
-            return (
+          <svg
+            ref={svgRef}
+            viewBox={`0 0 ${CANVAS_WIDTH} ${CANVAS_HEIGHT}`}
+            className="block h-full w-full touch-none select-none rounded-xl"
+            style={{ backgroundColor: canvas.background, cursor: canvasCursor }}
+            data-testid="canvas"
+            data-ready={ready}
+            data-tool={tool}
+            data-background={canvas.background}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+            onPointerLeave={() => setHoveredId(null)}
+          >
+            {canvas.shapes.map((stored) => (
               <ShapeView
-                key={shape.id}
-                shape={shape}
-                selected={selection?.type === 'shape' && selection.shapeId === shape.id}
-                onPointerDown={(event) => onShapePointerDown(event, stored)}
+                key={stored.id}
+                shape={positioned(stored)}
+                selected={tool === 'select' && selectedId === stored.id}
+                aiHighlight={tool === 'ai' && (hoveredId === stored.id || (aiTarget?.type === 'shape' && aiTarget.shapeId === stored.id))}
+                cursor={tool === 'select' ? 'grab' : undefined}
               />
-            );
-          })}
-          {selection?.type === 'point' && (
-            <g pointerEvents="none">
-              <circle cx={selection.x} cy={selection.y} r={9} fill="#8b5cf6" fillOpacity={0.2} />
-              <circle cx={selection.x} cy={selection.y} r={3.5} fill="#8b5cf6" />
-            </g>
+            ))}
+            {draftShape && (
+              <g opacity={0.6} pointerEvents="none" data-testid="draft-shape">
+                <ShapeView shape={draftShape} selected={false} aiHighlight={false} />
+              </g>
+            )}
+            {aiTarget?.type === 'point' && (
+              <g pointerEvents="none" data-testid="ai-point">
+                <circle cx={aiTarget.x} cy={aiTarget.y} r={10} fill="#8b5cf6" fillOpacity={0.2} />
+                <circle cx={aiTarget.x} cy={aiTarget.y} r={3.5} fill="#8b5cf6" />
+              </g>
+            )}
+            <CursorLayer cursors={cursors} scale={scale} />
+          </svg>
+
+          {!ready && (
+            <div className="absolute inset-0 grid place-items-center rounded-xl bg-white/60 text-sm text-slate-500">
+              Connecting to the canvas…
+            </div>
           )}
-          <CursorLayer cursors={cursors} scale={scale} />
-        </svg>
 
-        {!ready && (
-          <div className="absolute inset-0 grid place-items-center rounded-xl bg-white/60 text-sm text-slate-500">
-            Connecting to the canvas…
-          </div>
-        )}
+          {ready && canvas.shapes.length === 0 && !draft && !aiTarget && (
+            <div className="pointer-events-none absolute inset-0 grid place-items-center text-center text-sm text-slate-400">
+              <p>
+                The canvas is empty.
+                <br />
+                Pick a shape in the toolbar and click or drag here, or choose Ask AI and click anywhere.
+              </p>
+            </div>
+          )}
 
-        {ready && canvas.shapes.length === 0 && !selection && (
-          <div className="pointer-events-none absolute inset-0 grid place-items-center text-center text-sm text-slate-400">
-            <p>
-              The canvas is empty.
-              <br />
-              Click anywhere to add a shape or ask the agent to draw something.
+          {tool === 'ai' && !aiTarget && ready && (
+            <p className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-violet-600/90 px-3 py-1 text-xs text-white shadow">
+              Click a shape or an empty spot to ask the agent about it
             </p>
-          </div>
-        )}
+          )}
 
-        {selection && !drag?.moved && (
-          <CanvasPopover
-            selection={selection}
-            shape={selectedShape ? positioned(selectedShape) : undefined}
-            scale={scale}
-            defaultColor={identity.color}
-            onClose={() => setSelection(null)}
-            onAsk={(text) => {
-              onAsk(text, selection.type === 'shape' ? { type: 'shape', shapeId: selection.shapeId } : selection);
-              if (selection.type === 'point') setSelection(null);
-            }}
-            onAddShape={(kind, color) => selection.type === 'point' && addShapeAt(kind, selection, color)}
-            onColor={(color) => selectedShape && updateShape(selectedShape.id, { color })}
-            onText={(text) => selectedShape && updateShape(selectedShape.id, { text })}
-            onDelete={() => {
-              if (selectedShape) removeShape(selectedShape.id);
-              setSelection(null);
-            }}
-          />
-        )}
+          {showStylePanel && (
+            <StylePanel
+              shape={tool === 'select' ? selectedShape : undefined}
+              color={tool === 'select' && selectedShape ? selectedShape.color : newShapeColor}
+              onColor={(color) => {
+                setNewShapeColor(color);
+                if (tool === 'select' && selectedShape) updateShape(selectedShape.id, { color });
+              }}
+              onText={(text) => selectedShape && updateShape(selectedShape.id, { text })}
+              onBringToFront={() =>
+                selectedShape &&
+                updateShape(selectedShape.id, { z: nextZ(canvas.shapes.filter((shape) => shape.id !== selectedShape.id)) })
+              }
+              onDelete={() => {
+                if (selectedShape) removeShape(selectedShape.id);
+                setSelectedId(null);
+              }}
+            />
+          )}
+
+          {aiTarget && (
+            <AiTooltip
+              target={aiTarget}
+              shape={aiShape ? positioned(aiShape) : undefined}
+              scale={scale}
+              onAsk={ask}
+              onClose={() => setAiTarget(null)}
+            />
+          )}
+        </div>
       </div>
     </div>
   );
