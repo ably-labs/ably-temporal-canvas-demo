@@ -1,0 +1,47 @@
+/**
+ * The tools the model can call. They have no `execute`: the model step ends when the model calls
+ * them, the activity returns the calls to the workflow, and the workflow applies each one to
+ * LiveObjects through the Ably Temporal plugin.
+ */
+import { tool } from 'ai';
+import { z } from 'zod';
+import { CANVAS_HEIGHT, CANVAS_WIDTH, SHAPE_KINDS } from '../shared/canvas.js';
+
+const color = z.string().regex(/^#[0-9a-fA-F]{6}$/).describe('A 6-digit hex colour, for example #3b82f6.');
+const kind = z.enum(SHAPE_KINDS);
+const x = z.number().min(0).max(CANVAS_WIDTH).describe('Left edge, in canvas units.');
+const y = z.number().min(0).max(CANVAS_HEIGHT).describe('Top edge, in canvas units.');
+const width = z.number().min(10).max(CANVAS_WIDTH);
+const height = z.number().min(10).max(CANVAS_HEIGHT);
+const text = z.string().max(200).describe('Text shown inside the shape.');
+const id = z.string().describe('The id of an existing shape.');
+
+export const canvasTools = {
+  create_shape: tool({
+    description: 'Add a new shape to the canvas.',
+    inputSchema: z.object({ kind, x, y, width, height, color, text: text.optional() }),
+  }),
+  update_shape: tool({
+    description:
+      'Change properties of an existing shape. Pass only the properties to change: colour, position, size, kind, text or stacking order.',
+    inputSchema: z.object({
+      id,
+      color: color.optional(),
+      kind: kind.optional(),
+      x: x.optional(),
+      y: y.optional(),
+      width: width.optional(),
+      height: height.optional(),
+      text: text.optional(),
+      bringToFront: z.boolean().optional().describe('Move the shape in front of every other shape.'),
+    }),
+  }),
+  delete_shape: tool({
+    description: 'Remove a shape from the canvas.',
+    inputSchema: z.object({ id }),
+  }),
+  set_background: tool({
+    description: 'Change the background colour of the whole canvas.',
+    inputSchema: z.object({ color }),
+  }),
+};

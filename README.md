@@ -1,0 +1,120 @@
+# Shared canvas with Ably and Temporal
+
+A small collaborative canvas. People add, move and recolour shapes together, and anyone can click a
+shape or an empty spot and ask an AI agent to change the canvas. The agent edits the same live state
+that people do, and its reply streams to everyone on the canvas.
+
+## What uses what
+
+| Feature | Built with |
+| --- | --- |
+| Shapes, positions, background | [Ably LiveObjects](https://ably.com/docs/liveobjects) on the canvas channel. One `LiveMap` per shape, one key per property. |
+| Avatar stack and live cursors | [Ably Spaces](https://ably.com/docs/spaces). The agent enters the space while it works, so it has an avatar and a cursor too. |
+| Agent orchestration | One long-lived [Temporal](https://temporal.io) workflow per canvas. Prompts arrive as signals and run one at a time. |
+| Agent edits to the canvas | The [Ably Temporal plugin](https://ably.com/docs/pub-sub/temporal). The workflow calls `channel.object.publish()` and each call runs as an idempotent activity. |
+| Streamed agent text | [Ably AI Transport](https://ably.com/docs/ai-transport) with the Vercel adaptor, published from an activity through the [realtime channel pool](https://ably.com/docs/pub-sub/channel-pool). |
+| Model calls | [Vercel AI SDK](https://ai-sdk.dev) `streamText`, through the Vercel AI Gateway. |
+| Web app | React, Vite, Tailwind. API functions in `api/` run on Vercel. |
+
+## How a prompt flows
+
+```
+browser ──POST /api/prompt──▶ Vercel function ──signalWithStart──▶ Temporal: canvasWorkflow (one per canvas)
+   ▲                                                                   │
+   │                                                                   │ 1. streamStep activity: streamText ─▶ AI Transport adaptor ─▶ channel pool
+   │   Ably channel  ai:canvas-<id>                                    │ 2. workflow: plan each tool call, then
+   └── LiveObjects state + AI Transport stream + status messages ◀─────┤    channel.object.publish() via the Temporal plugin
+       Ably space    ai:canvas-<id>  (members, cursors)          ◀─────┘ 3. tool results go back to the model, repeat until it answers
+```
+
+1. The browser posts the prompt, with what the user clicked, to `/api/prompt`. The function signals
+   the canvas's workflow, and starts it if it is not running. The workflow id is `canvas-<id>` and
+   the channel name comes from `CHANNEL_NAMESPACE`, for example `ai:{workflowId}`.
+2. The workflow reads the canvas with `channel.object.get()` through the plugin, then runs the agent
+   loop. Each model step is the `streamStep` activity: it calls `streamText` and pipes the result to
+   the channel with `vercelAdaptor(pool.get(channelName))`, so the text reaches every browser as it is
+   generated. The model's tools have no `execute`, so the step ends when the model calls them.
+3. The workflow turns each tool call into LiveObjects operations (`shared/agent-actions.ts`, pure and
+   unit tested) and publishes them with the plugin's `channel.object.publish()`. The plugin gives each
+   operation a deterministic id, so a retried activity is not applied twice. New shapes are created
+   with `mapCreateWithObjectId`, which Ably can deduplicate, unlike a plain `mapCreate`.
+4. After each tool call the workflow publishes a `canvas.action` message through the plugin, and the
+   feed shows it. Tool results go back to the model for the next step.
+5. Every browser renders the canvas from LiveObjects, so the agent's edits appear the same way a
+   collaborator's do.
+
+If a model step fails, Temporal retries the activity. Every message carries `requestId`, `step`,
+`activityId` and `attempt` headers, and the retry reuses the message id, so clients replace the
+failed attempt's partial text with the retry's.
+
+## Run it locally
+
+Prerequisites: Node.js 22 or later, pnpm, and the [Temporal CLI](https://docs.temporal.io/cli).
+
+```bash
+cp .env.local.example .env.local   # then fill in the keys
+pnpm install
+pnpm dev
+```
+
+`pnpm dev` starts the Temporal dev server, the worker and the web app. Open
+<http://localhost:5173> in two windows to see collaboration. `?canvas=<id>` opens another canvas.
+The Temporal UI is at <http://localhost:8233>: each Ably call the workflow makes is an activity there.
+
+`.env.local`:
+
+| Variable | Purpose |
+| --- | --- |
+| `ABLY_API_KEY` | Ably API key. The worker and the token endpoint use it. The browser only gets tokens. |
+| `AI_GATEWAY_API_KEY` | Vercel AI Gateway key, for the model. |
+| `CHANNEL_NAMESPACE` | Channel name template containing `{workflowId}`. Its namespace needs the **Message annotations, updates, deletes, and appends** channel rule, which AI Transport requires. |
+| `AGENT_MODEL` | Optional. Defaults to `anthropic/claude-sonnet-4.5`. |
+| `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_API_KEY` | Optional. Unset means the local dev server. |
+
+## Tests
+
+```bash
+pnpm test              # unit tests: canvas model, tool-call planning, prompts, validation
+pnpm test:integration  # real Temporal test server + real worker + real Ably, scripted model
+pnpm test:live         # the same path with the real model
+pnpm typecheck
+```
+
+The integration tests need `ABLY_API_KEY` in `.env.local` and skip without it. They start a worker,
+send a prompt to a new canvas, and check the LiveObjects state, the AI Transport stream a client
+decodes, the status messages, the agent's Spaces membership, and what happens when a model step
+fails and Temporal retries it.
+
+## Deploy
+
+Vercel hosts the web app and the functions in `api/`. It cannot host the Temporal worker, which is a
+long-running process.
+
+1. Create a Temporal Cloud namespace and an API key.
+2. Deploy to Vercel with `ABLY_API_KEY`, `CHANNEL_NAMESPACE`, `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`
+   and `TEMPORAL_API_KEY` set. `CHANNEL_NAMESPACE` is also read at build time.
+3. Run the worker anywhere that keeps a process alive, with the same variables plus
+   `AI_GATEWAY_API_KEY`: `docker build -f Dockerfile.worker -t canvas-worker .`
+
+## Layout
+
+```
+api/        Vercel functions: token signing, prompt -> workflow signal
+dev/        Vite plugin that serves api/ during local development
+server/     Environment helpers for the worker and the functions
+shared/     Canvas model, tool-call planning, prompts, naming. Pure, used by browser, workflow and tests
+src/        React app
+worker/     Temporal worker: workflow, activities, model tools, agent presence
+tests/      Unit and integration tests
+```
+
+## Limits of this demo
+
+- There is no login. The browser picks its own client id, and the token endpoint grants it every
+  canvas. Authenticate the token and prompt endpoints before you use this for anything real.
+- LiveObjects is the only copy of a canvas. It expires after the channel's object retention period
+  with no update. A real app keeps a durable copy in its own database.
+- The agent's Spaces membership belongs to a worker's realtime connection, and Temporal can run each
+  activity of a turn on a different worker. Each worker therefore enters the space when it works on
+  a canvas and leaves by itself 15 seconds after its last activity there. With several workers the
+  agent's avatar can stay for up to 15 seconds after a turn ends.

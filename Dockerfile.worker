@@ -1,0 +1,14 @@
+# The Temporal worker. Vercel hosts the web app and the API functions, but not this:
+# run it anywhere that keeps a Node.js process alive (Fly.io, Railway, ECS, a VM).
+FROM node:22-slim
+WORKDIR /app
+RUN corepack enable
+COPY package.json pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY tsconfig.json ./
+COPY shared ./shared
+COPY server ./server
+COPY worker ./worker
+# Required at runtime: ABLY_API_KEY, AI_GATEWAY_API_KEY, CHANNEL_NAMESPACE,
+# TEMPORAL_ADDRESS, TEMPORAL_NAMESPACE, TEMPORAL_API_KEY.
+CMD ["pnpm", "worker"]

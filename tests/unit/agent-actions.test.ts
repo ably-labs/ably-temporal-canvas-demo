@@ -1,0 +1,118 @@
+import { describe, expect, it } from 'vitest';
+import { type ActionPlan, applyPlan, planToolCall, shapeEntries } from '../../shared/agent-actions';
+import { CANVAS_HEIGHT, CANVAS_WIDTH, type CanvasSnapshot, type Shape } from '../../shared/canvas';
+
+const shape = (overrides: Partial<Shape> = {}): Shape => ({
+  id: 'a1',
+  kind: 'rectangle',
+  x: 100,
+  y: 100,
+  width: 160,
+  height: 100,
+  color: '#3b82f6',
+  text: '',
+  z: 1,
+  ...overrides,
+});
+
+const canvas = (...shapes: Shape[]): CanvasSnapshot => ({ background: '#f8fafc', shapes });
+const context = { newShapeId: () => 'new1' };
+const plan = (toolName: string, input: unknown, snapshot = canvas(shape())): ActionPlan =>
+  planToolCall({ toolCallId: 'call-1', toolName, input }, snapshot, context);
+
+describe('planToolCall', () => {
+  it('changes a colour with one mapSet on the shape, and nothing else', () => {
+    const result = plan('update_shape', { id: 'a1', color: '#EF4444' });
+    expect(result).toMatchObject({
+      type: 'ops',
+      ops: [{ path: 'shape_a1', mapSet: { key: 'color', value: { string: '#ef4444' } } }],
+    });
+  });
+
+  it('writes only the properties that change', () => {
+    const result = plan('update_shape', { id: 'a1', x: 100, y: 250, color: '#3b82f6' });
+    expect(result.type === 'ops' && result.ops).toEqual([{ path: 'shape_a1', mapSet: { key: 'y', value: { number: 250 } } }]);
+  });
+
+  it('keeps a moved or resized shape inside the canvas', () => {
+    const result = plan('update_shape', { id: 'a1', x: 5000, y: -20, width: 400 });
+    const after = applyPlan(canvas(shape()), result).shapes[0];
+    expect(after).toMatchObject({ x: CANVAS_WIDTH - 400, y: 0, width: 400 });
+  });
+
+  it('brings a shape in front of the others', () => {
+    const snapshot = canvas(shape({ id: 'a1', z: 1 }), shape({ id: 'b2', z: 7 }));
+    const result = plan('update_shape', { id: 'a1', bringToFront: true }, snapshot);
+    expect(result.type === 'ops' && result.ops).toEqual([{ path: 'shape_a1', mapSet: { key: 'z', value: { number: 8 } } }]);
+  });
+
+  it('tells the model which ids exist when it names a missing shape', () => {
+    const result = plan('update_shape', { id: 'nope', color: '#ef4444' });
+    expect(result).toEqual({ type: 'error', message: expect.stringContaining('a1') });
+  });
+
+  it('rejects a colour that is not hex, and a change that changes nothing', () => {
+    expect(plan('update_shape', { id: 'a1', color: 'red' }).type).toBe('error');
+    expect(plan('update_shape', { id: 'a1', color: '#3b82f6' }).type).toBe('error');
+    expect(plan('set_background', { color: 'blue' }).type).toBe('error');
+  });
+
+  it('creates a shape with a new id, clamped to the canvas, in front of the others', () => {
+    const result = plan('create_shape', { kind: 'ellipse', x: 1190, y: 790, width: 100, height: 60, color: '#22c55e', text: 'hi' });
+    expect(result).toMatchObject({
+      type: 'create',
+      key: 'shape_new1',
+      shape: { id: 'new1', kind: 'ellipse', x: CANVAS_WIDTH - 100, y: CANVAS_HEIGHT - 60, color: '#22c55e', text: 'hi', z: 2 },
+    });
+  });
+
+  it('rejects a shape of an unknown kind', () => {
+    expect(plan('create_shape', { kind: 'star', x: 0, y: 0, width: 50, height: 50, color: '#22c55e' }).type).toBe('error');
+  });
+
+  it('deletes a shape by removing its key from the channel object', () => {
+    const result = plan('delete_shape', { id: 'a1' });
+    expect(result.type === 'ops' && result.ops).toEqual([{ mapRemove: { key: 'shape_a1' } }]);
+  });
+
+  it('sets the background on the channel object', () => {
+    const result = plan('set_background', { color: '#0F172A' });
+    expect(result.type === 'ops' && result.ops).toEqual([{ mapSet: { key: 'background', value: { string: '#0f172a' } } }]);
+  });
+
+  it('rejects a tool it does not know and input that is not an object', () => {
+    expect(plan('launch_rocket', {}).type).toBe('error');
+    expect(plan('update_shape', null).type).toBe('error');
+  });
+});
+
+describe('applyPlan', () => {
+  it('reflects each kind of plan in the snapshot', () => {
+    let snapshot = canvas(shape());
+    snapshot = applyPlan(snapshot, plan('create_shape', { kind: 'note', x: 10, y: 10, width: 100, height: 100, color: '#eab308' }, snapshot));
+    snapshot = applyPlan(snapshot, plan('update_shape', { id: 'a1', color: '#ef4444', kind: 'ellipse' }, snapshot));
+    snapshot = applyPlan(snapshot, plan('set_background', { color: '#0f172a' }, snapshot));
+    expect(snapshot.background).toBe('#0f172a');
+    expect(snapshot.shapes.map((s) => [s.id, s.kind, s.color])).toEqual([
+      ['a1', 'ellipse', '#ef4444'],
+      ['new1', 'note', '#eab308'],
+    ]);
+    snapshot = applyPlan(snapshot, plan('delete_shape', { id: 'a1' }, snapshot));
+    expect(snapshot.shapes.map((s) => s.id)).toEqual(['new1']);
+  });
+
+  it('leaves the snapshot alone for a plan that failed', () => {
+    const snapshot = canvas(shape());
+    expect(applyPlan(snapshot, { type: 'error', message: 'no' })).toBe(snapshot);
+  });
+});
+
+describe('shapeEntries', () => {
+  it('types every property for a LiveObjects mapCreate', () => {
+    expect(shapeEntries(shape({ text: 'hi' }))).toMatchObject({
+      id: { data: { string: 'a1' } },
+      x: { data: { number: 100 } },
+      text: { data: { string: 'hi' } },
+    });
+  });
+});

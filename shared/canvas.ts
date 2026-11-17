@@ -1,0 +1,137 @@
+/**
+ * The canvas data model, as it is stored in LiveObjects on the canvas channel.
+ *
+ * The channel object (root map) holds:
+ *   - `background`: a hex colour string.
+ *   - `shape_<id>`: one LiveMap per shape, with one key per property, so two writers who change
+ *     different properties of one shape (a user dragging it while the agent recolours it) both win.
+ *
+ * Shapes live directly on the root rather than under a nested `shapes` map, so nobody has to
+ * create a container before the first write and two clients cannot race to create it.
+ *
+ * This module must stay free of I/O and Node APIs: the Temporal workflow bundle imports it.
+ */
+
+export const CANVAS_WIDTH = 1200;
+export const CANVAS_HEIGHT = 800;
+export const DEFAULT_BACKGROUND = '#f8fafc';
+export const SHAPE_KEY_PREFIX = 'shape_';
+
+export const SHAPE_KINDS = ['rectangle', 'ellipse', 'triangle', 'note'] as const;
+export type ShapeKind = (typeof SHAPE_KINDS)[number];
+
+export interface Shape {
+  id: string;
+  kind: ShapeKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+  text: string;
+  /** Stacking order: higher is in front. */
+  z: number;
+}
+
+export interface CanvasSnapshot {
+  background: string;
+  shapes: Shape[];
+}
+
+export const PALETTE = [
+  '#ef4444',
+  '#f97316',
+  '#eab308',
+  '#22c55e',
+  '#14b8a6',
+  '#3b82f6',
+  '#8b5cf6',
+  '#ec4899',
+  '#64748b',
+  '#0f172a',
+] as const;
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+export function isHexColor(value: unknown): value is string {
+  return typeof value === 'string' && HEX_COLOR.test(value);
+}
+
+export function isShapeKind(value: unknown): value is ShapeKind {
+  return typeof value === 'string' && (SHAPE_KINDS as readonly string[]).includes(value);
+}
+
+export function shapeKey(id: string): string {
+  return `${SHAPE_KEY_PREFIX}${id}`;
+}
+
+const SHAPE_ID = /^[a-z0-9]{1,24}$/i;
+export function isShapeId(value: unknown): value is string {
+  return typeof value === 'string' && SHAPE_ID.test(value);
+}
+
+export function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+const finite = (value: unknown, fallback: number): number =>
+  typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+
+/** Builds a shape from whatever a map holds, tolerating missing or malformed properties. */
+export function parseShape(id: string, raw: unknown): Shape | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as Record<string, unknown>;
+  return {
+    id,
+    kind: isShapeKind(value.kind) ? value.kind : 'rectangle',
+    x: finite(value.x, 0),
+    y: finite(value.y, 0),
+    width: Math.max(1, finite(value.width, 120)),
+    height: Math.max(1, finite(value.height, 80)),
+    color: isHexColor(value.color) ? value.color : '#64748b',
+    text: typeof value.text === 'string' ? value.text : '',
+    z: finite(value.z, 0),
+  };
+}
+
+/**
+ * Reads the compact form of the channel object, as returned by `useObject().value` in the browser
+ * and by `channel.object.get()` over HTTP, into a canvas snapshot with shapes in stacking order.
+ */
+export function parseCanvas(root: unknown): CanvasSnapshot {
+  const value = root && typeof root === 'object' ? (root as Record<string, unknown>) : {};
+  const shapes: Shape[] = [];
+  for (const [key, raw] of Object.entries(value)) {
+    if (!key.startsWith(SHAPE_KEY_PREFIX)) continue;
+    const shape = parseShape(key.slice(SHAPE_KEY_PREFIX.length), raw);
+    if (shape) shapes.push(shape);
+  }
+  shapes.sort((a, b) => a.z - b.z || a.id.localeCompare(b.id));
+  return {
+    background: isHexColor(value.background) ? value.background : DEFAULT_BACKGROUND,
+    shapes,
+  };
+}
+
+export function nextZ(shapes: Shape[]): number {
+  return shapes.reduce((max, shape) => Math.max(max, shape.z), 0) + 1;
+}
+
+export function shapeCenter(shape: Pick<Shape, 'x' | 'y' | 'width' | 'height'>): { x: number; y: number } {
+  return { x: shape.x + shape.width / 2, y: shape.y + shape.height / 2 };
+}
+
+/** Whether black or white text reads better on the given hex colour. */
+export function readableTextColor(hex: string): '#0f172a' | '#ffffff' {
+  if (!isHexColor(hex)) return '#0f172a';
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.6 ? '#0f172a' : '#ffffff';
+}
+
+export function describeShape(shape: Shape): string {
+  const label = shape.text ? ` "${shape.text}"` : '';
+  return `${shape.kind}${label}`;
+}

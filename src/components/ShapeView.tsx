@@ -1,0 +1,69 @@
+import type { PointerEvent } from 'react';
+import { readableTextColor, type Shape } from '../../shared/canvas';
+
+interface Props {
+  shape: Shape;
+  selected: boolean;
+  onPointerDown(event: PointerEvent): void;
+}
+
+export function ShapeView({ shape, selected, onPointerDown }: Props) {
+  const { x, y, width, height, color } = shape;
+  const common = {
+    fill: color,
+    stroke: selected ? '#7c3aed' : 'rgba(15, 23, 42, 0.18)',
+    strokeWidth: selected ? 3 : 1,
+    style: { transition: 'fill 250ms ease' },
+  };
+
+  let outline;
+  switch (shape.kind) {
+    case 'ellipse':
+      outline = <ellipse cx={x + width / 2} cy={y + height / 2} rx={width / 2} ry={height / 2} {...common} />;
+      break;
+    case 'triangle':
+      outline = (
+        <polygon points={`${x + width / 2},${y} ${x + width},${y + height} ${x},${y + height}`} strokeLinejoin="round" {...common} />
+      );
+      break;
+    case 'note':
+      outline = (
+        <>
+          <rect x={x} y={y} width={width} height={height} rx={4} {...common} filter="drop-shadow(0 3px 4px rgba(15,23,42,0.18))" />
+          <polygon
+            points={`${x + width - 18},${y + height} ${x + width},${y + height - 18} ${x + width},${y + height}`}
+            fill="rgba(15, 23, 42, 0.14)"
+          />
+        </>
+      );
+      break;
+    default:
+      outline = <rect x={x} y={y} width={width} height={height} rx={12} {...common} />;
+  }
+
+  return (
+    <g
+      data-testid="shape"
+      data-shape-id={shape.id}
+      data-kind={shape.kind}
+      data-color={shape.color}
+      data-x={shape.x}
+      data-y={shape.y}
+      data-selected={selected}
+      onPointerDown={onPointerDown}
+      style={{ cursor: 'grab' }}
+    >
+      {outline}
+      {shape.text && (
+        <foreignObject x={x} y={y} width={width} height={height} pointerEvents="none">
+          <div
+            className="flex h-full w-full items-center justify-center overflow-hidden p-2 text-center text-[15px] font-medium leading-tight break-words"
+            style={{ color: readableTextColor(color), paddingTop: shape.kind === 'triangle' ? height * 0.35 : undefined }}
+          >
+            {shape.text}
+          </div>
+        </foreignObject>
+      )}
+    </g>
+  );
+}

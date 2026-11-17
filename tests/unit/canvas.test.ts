@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest';
+import { buildSystemPrompt, buildUserPrompt } from '../../shared/agent-prompt';
+import { DEFAULT_BACKGROUND, nextZ, parseCanvas, readableTextColor } from '../../shared/canvas';
+import { channelNameFor, isValidCanvasId, spaceChannelNameFor, workflowIdForCanvas } from '../../shared/config';
+import { validatePrompt } from '../../shared/protocol';
+
+describe('parseCanvas', () => {
+  it('reads shapes from the compact channel object, back to front', () => {
+    const canvas = parseCanvas({
+      background: '#0f172a',
+      shape_b: { id: 'b', kind: 'ellipse', x: 5, y: 6, width: 70, height: 80, color: '#ef4444', text: 'hi', z: 2 },
+      shape_a: { id: 'a', kind: 'note', x: 1, y: 2, width: 30, height: 40, color: '#22c55e', text: '', z: 1 },
+      unrelated: 42,
+    });
+    expect(canvas.background).toBe('#0f172a');
+    expect(canvas.shapes.map((shape) => shape.id)).toEqual(['a', 'b']);
+    expect(canvas.shapes[1]).toMatchObject({ kind: 'ellipse', x: 5, width: 70, text: 'hi' });
+  });
+
+  it('tolerates an empty channel object and a half-written shape', () => {
+    expect(parseCanvas(undefined)).toEqual({ background: DEFAULT_BACKGROUND, shapes: [] });
+    const [shape] = parseCanvas({ shape_x: { color: 'not-a-colour', x: 'left' } }).shapes;
+    expect(shape).toMatchObject({ id: 'x', kind: 'rectangle', x: 0, color: '#64748b' });
+  });
+
+  it('takes the shape id from the key, not from the value', () => {
+    expect(parseCanvas({ shape_real: { id: 'spoofed' } }).shapes[0].id).toBe('real');
+  });
+});
+
+describe('canvas helpers', () => {
+  it('stacks a new shape above the highest one', () => {
+    expect(nextZ([])).toBe(1);
+    expect(nextZ(parseCanvas({ shape_a: { z: 4 }, shape_b: { z: 9 } }).shapes)).toBe(10);
+  });
+
+  it('picks a text colour that reads on the fill', () => {
+    expect(readableTextColor('#0f172a')).toBe('#ffffff');
+    expect(readableTextColor('#eab308')).toBe('#0f172a');
+  });
+});
+
+describe('naming', () => {
+  it('maps a canvas to its workflow and channel', () => {
+    expect(workflowIdForCanvas('main')).toBe('canvas-main');
+    expect(channelNameFor('ai:{workflowId}', 'canvas-main')).toBe('ai:canvas-main');
+    expect(channelNameFor(undefined, 'canvas-main')).toBe('ai:canvas-main');
+    expect(spaceChannelNameFor('ai:canvas-main')).toBe('ai:canvas-main::$space');
+  });
+
+  it('rejects a template with no workflow id, and unsafe canvas ids', () => {
+    expect(() => channelNameFor('ai:fixed', 'canvas-main')).toThrow(/workflowId/);
+    expect(isValidCanvasId('team-1')).toBe(true);
+    for (const bad of ['', 'Has Space', 'a:b', '../x', 'x'.repeat(41), 7]) expect(isValidCanvasId(bad)).toBe(false);
+    expect(() => workflowIdForCanvas('a:b')).toThrow();
+  });
+});
+
+describe('validatePrompt', () => {
+  const base = { id: 'abcdef12-3456', text: '  make it red  ', user: { clientId: 'user-abc123', name: 'Tess' } };
+
+  it('trims the text and normalises the target', () => {
+    expect(validatePrompt({ ...base, target: { type: 'point', x: 10.6, y: 20.2 } })).toMatchObject({
+      text: 'make it red',
+      target: { type: 'point', x: 11, y: 20 },
+    });
+    expect(validatePrompt({ ...base, target: { type: 'shape', shapeId: 'a1', extra: true } }).target).toEqual({
+      type: 'shape',
+      shapeId: 'a1',
+    });
+    expect(validatePrompt({ ...base, target: { type: 'nonsense' } }).target).toEqual({ type: 'canvas' });
+  });
+
+  it('rejects a prompt with no text, no user or a bad id', () => {
+    expect(() => validatePrompt({ ...base, text: '   ' })).toThrow();
+    expect(() => validatePrompt({ ...base, text: 'x'.repeat(1001) })).toThrow();
+    expect(() => validatePrompt({ ...base, user: undefined })).toThrow();
+    expect(() => validatePrompt({ ...base, id: 'no spaces allowed' })).toThrow();
+    expect(() => validatePrompt(undefined)).toThrow();
+  });
+});
+
+describe('agent prompts', () => {
+  const canvas = parseCanvas({ shape_a1: { kind: 'ellipse', x: 1, y: 2, width: 30, height: 40, color: '#ef4444', z: 1 } });
+  const user = { clientId: 'user-abc123', name: 'Tess' };
+
+  it('gives the model the current shapes and who is present', () => {
+    const system = buildSystemPrompt(canvas, ['Tess', 'Omar']);
+    expect(system).toContain('"id":"a1"');
+    expect(system).toContain('Tess, Omar');
+    expect(buildSystemPrompt(canvas, [])).not.toContain('People on the canvas');
+  });
+
+  it('says what the user pointed at', () => {
+    const ask = (target: Parameters<typeof buildUserPrompt>[0]['target']) =>
+      buildUserPrompt({ id: 'p', text: 'make it blue', user, target }, canvas);
+    expect(ask({ type: 'shape', shapeId: 'a1' })).toContain('id "a1" (a #ef4444 ellipse)');
+    expect(ask({ type: 'shape', shapeId: 'gone' })).toContain('since been deleted');
+    expect(ask({ type: 'point', x: 40, y: 50 })).toContain('x=40, y=50');
+    expect(ask({ type: 'canvas' })).toContain('whole canvas');
+  });
+});
