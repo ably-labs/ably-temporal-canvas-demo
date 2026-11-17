@@ -13,6 +13,8 @@ export default defineConfig(({ mode }) => {
     define: {
       // The channel name template is not a secret, and the browser needs it to name its channel.
       __CHANNEL_TEMPLATE__: JSON.stringify(process.env.CHANNEL_NAMESPACE ?? ''),
+      // The canvas to open when the URL has no `?canvas=` parameter.
+      __DEFAULT_CANVAS__: JSON.stringify(process.env.CANVAS_NAME ?? ''),
     },
     ssr: {
       // Loaded from node_modules by the dev API middleware, not bundled.

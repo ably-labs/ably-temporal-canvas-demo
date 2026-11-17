@@ -12,10 +12,36 @@ export const DEFAULT_MODEL = 'anthropic/claude-sonnet-4.5';
 export const AGENT_CLIENT_ID = 'canvas-agent';
 export const AGENT_NAME = 'Canvas Agent';
 
+export const DEFAULT_CANVAS_NAME = 'main';
+
 const CANVAS_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 export function isValidCanvasId(canvasId: unknown): canvasId is string {
   return typeof canvasId === 'string' && CANVAS_ID_PATTERN.test(canvasId);
+}
+
+/**
+ * Turns a canvas name someone typed, such as "Team Board", into the id used for the workflow and
+ * the channel: lower case, with anything other than letters and digits collapsed to a hyphen.
+ * Returns `undefined` when nothing usable is left.
+ */
+export function canvasIdFromName(name: string | null | undefined): string | undefined {
+  const id = (name ?? '')
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+/, '')
+    .slice(0, 40)
+    .replace(/-+$/, '');
+  return isValidCanvasId(id) ? id : undefined;
+}
+
+/**
+ * Picks the canvas: the name from the URL if there is one, else the configured default
+ * (the CANVAS_NAME environment variable), else "main".
+ */
+export function resolveCanvasId(fromUrl: string | null | undefined, fromEnv: string | null | undefined): string {
+  return canvasIdFromName(fromUrl) ?? canvasIdFromName(fromEnv) ?? DEFAULT_CANVAS_NAME;
 }
 
 /** One long-lived workflow per canvas. */

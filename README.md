@@ -58,8 +58,25 @@ pnpm dev
 ```
 
 `pnpm dev` starts the Temporal dev server, the worker and the web app. Open
-<http://localhost:5173> in two windows to see collaboration. `?canvas=<id>` opens another canvas.
+<http://localhost:5173> in two windows to see collaboration.
 The Temporal UI is at <http://localhost:8233>: each Ably call the workflow makes is an activity there.
+
+### Choosing the canvas
+
+A canvas has a name, and its workflow and channel are derived from the name:
+
+| Canvas name | Workflow id | Channel (with `CHANNEL_NAMESPACE=ai:{workflowId}`) |
+| --- | --- | --- |
+| `main` | `canvas-main` | `ai:canvas-main` |
+| `Team Board` | `canvas-team-board` | `ai:canvas-team-board` |
+
+The name comes from the first of these that is set:
+
+1. The `canvas` query parameter: <http://localhost:5173/?canvas=team-board>.
+2. The `CANVAS_NAME` environment variable, read when the web app starts or builds.
+3. `main`.
+
+Names are lower-cased, and anything other than letters and digits becomes a hyphen.
 
 `.env.local`:
 
@@ -68,6 +85,7 @@ The Temporal UI is at <http://localhost:8233>: each Ably call the workflow makes
 | `ABLY_API_KEY` | Ably API key. The worker and the token endpoint use it. The browser only gets tokens. |
 | `AI_GATEWAY_API_KEY` | Vercel AI Gateway key, for the model. |
 | `CHANNEL_NAMESPACE` | Channel name template containing `{workflowId}`. Its namespace needs the **Message annotations, updates, deletes, and appends** channel rule, which AI Transport requires. |
+| `CANVAS_NAME` | Optional. The canvas to open when the URL names none. Defaults to `main`. |
 | `AGENT_MODEL` | Optional. Defaults to `anthropic/claude-sonnet-4.5`. |
 | `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_API_KEY` | Optional. Unset means the local dev server. |
 
@@ -92,7 +110,8 @@ long-running process.
 
 1. Create a Temporal Cloud namespace and an API key.
 2. Deploy to Vercel with `ABLY_API_KEY`, `CHANNEL_NAMESPACE`, `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`
-   and `TEMPORAL_API_KEY` set. `CHANNEL_NAMESPACE` is also read at build time.
+   and `TEMPORAL_API_KEY` set, and `CANVAS_NAME` if you want a default canvas other than `main`.
+   `CHANNEL_NAMESPACE` and `CANVAS_NAME` are also read at build time.
 3. Run the worker anywhere that keeps a process alive, with the same variables plus
    `AI_GATEWAY_API_KEY`: `docker build -f Dockerfile.worker -t canvas-worker .`
 

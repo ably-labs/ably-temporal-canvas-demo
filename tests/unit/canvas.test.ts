@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { buildSystemPrompt, buildUserPrompt } from '../../shared/agent-prompt';
 import { DEFAULT_BACKGROUND, nextZ, parseCanvas, readableTextColor } from '../../shared/canvas';
-import { channelNameFor, isValidCanvasId, spaceChannelNameFor, workflowIdForCanvas } from '../../shared/config';
+import {
+  canvasIdFromName,
+  channelNameFor,
+  isValidCanvasId,
+  resolveCanvasId,
+  spaceChannelNameFor,
+  workflowIdForCanvas,
+} from '../../shared/config';
 import { validatePrompt } from '../../shared/protocol';
 
 describe('parseCanvas', () => {
@@ -53,6 +60,33 @@ describe('naming', () => {
     expect(isValidCanvasId('team-1')).toBe(true);
     for (const bad of ['', 'Has Space', 'a:b', '../x', 'x'.repeat(41), 7]) expect(isValidCanvasId(bad)).toBe(false);
     expect(() => workflowIdForCanvas('a:b')).toThrow();
+  });
+});
+
+describe('choosing the canvas', () => {
+  it('turns a typed name into an id', () => {
+    expect(canvasIdFromName('team-board')).toBe('team-board');
+    expect(canvasIdFromName('  Team Board! ')).toBe('team-board');
+    expect(canvasIdFromName('Q3: Plan/Review')).toBe('q3-plan-review');
+    expect(canvasIdFromName('x'.repeat(60))).toBe('x'.repeat(40));
+    expect(canvasIdFromName(`${'x'.repeat(39)} y`)).toBe('x'.repeat(39));
+  });
+
+  it('has no id for a name with nothing usable in it', () => {
+    for (const empty of [undefined, null, '', '   ', '!!!', '日本']) expect(canvasIdFromName(empty)).toBeUndefined();
+  });
+
+  it('prefers the URL, then the environment, then "main"', () => {
+    expect(resolveCanvasId('From Url', 'from-env')).toBe('from-url');
+    expect(resolveCanvasId(null, 'From Env')).toBe('from-env');
+    expect(resolveCanvasId('???', 'from-env')).toBe('from-env');
+    expect(resolveCanvasId(null, '')).toBe('main');
+    expect(resolveCanvasId(undefined, undefined)).toBe('main');
+  });
+
+  it('derives the channel name from the chosen canvas', () => {
+    const canvasId = resolveCanvasId('Team Board', undefined);
+    expect(channelNameFor('ai:{workflowId}', workflowIdForCanvas(canvasId))).toBe('ai:canvas-team-board');
   });
 });
 
