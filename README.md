@@ -93,10 +93,12 @@ canvasWorkflow   canvas-<canvas>            channel ai:canvas-<canvas>
 - **Adding an agent**: the browser creates the sprite in LiveObjects and calls `POST /api/agents`,
   which signals the canvas's workflow. The workflow starts the agent as a child workflow, with the job
   as its first prompt.
-- **Suggesting agents**: when the form opens, the browser calls `POST /api/suggestions`. The function
-  runs `suggestAgentsWorkflow` and waits for its result. The workflow reads the canvas through the
-  Temporal plugin and asks the fastest model for three names and jobs, in one activity on the worker.
-  It takes a few seconds, and the form shows placeholders until it answers.
+- **Suggesting agents**: the browser calls `POST /api/suggestions` as soon as the Ask AI tool is
+  chosen, so the suggestions are usually there before the form opens. While the tool or the form is
+  in use, it asks again each time the canvas changes and then stays still for about a second, and
+  shows the last suggestions until the new ones arrive. The function runs `suggestAgentsWorkflow` and
+  waits for its result. The workflow reads the canvas through the Temporal plugin and asks the
+  fastest model for three names and jobs, in one activity on the worker, which takes a few seconds.
 - **Chatting with an agent**: `POST /api/prompt` with an `agentId` signals that agent's workflow
   directly. Without one, it signals the canvas's workflow, for the Canvas Agent.
 - **Removing an agent**: `DELETE /api/agents` signals the canvas's workflow, which cancels the child

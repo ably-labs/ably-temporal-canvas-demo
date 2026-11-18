@@ -1,4 +1,4 @@
-import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AGENT_SIZE,
   type AgentActor,
@@ -16,6 +16,7 @@ import {
 import { type CanvasApi, DEFAULT_SHAPE_SIZE } from '../hooks/useCanvas';
 import type { Identity } from '../lib/identity';
 import type { AgentSuggestion } from '../../shared/suggestions';
+import { useAgentSuggestions } from '../hooks/useAgentSuggestions';
 import { suggestAgentName } from '../lib/agents';
 import { measureTextWidth } from '../lib/measure-text';
 import { boundsBetween, clampGroupDelta, shapesInBounds, toggleSelected } from '../lib/selection';
@@ -37,8 +38,8 @@ interface Props {
   onOpenAgent(agentId: string): void;
   /** The Ask AI tool was used: put an agent at `point`, with `job` as the first message to it. */
   onAddAgent(agent: { name: string; x: number; y: number; model: string }, job: string): void;
-  /** The form that adds an agent has opened at `point`: suggest agents that suit the canvas as it is. */
-  onSuggestAgents(point: { x: number; y: number }, signal: AbortSignal): Promise<AgentSuggestion[]>;
+  /** Suggests agents that suit the canvas as it is, for the form that adds an agent. */
+  onSuggestAgents(signal: AbortSignal): Promise<AgentSuggestion[]>;
   /** The selected shapes changed. A message to an agent refers to them. */
   onSelectionChange(shapeIds: string[]): void;
 }
@@ -139,6 +140,14 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
   const [draft, setDraft] = useState<Draft | null>(null);
   /** Where the Ask AI tool was clicked: a new agent is being set up there. */
   const [newAgentAt, setNewAgentAt] = useState<Point | null>(null);
+
+  // Suggestions for a new agent are made as soon as the Ask AI tool is chosen, before the click
+  // that opens the form, and again when the shapes, the background or the agents' names change.
+  const suggestionKey = useMemo(
+    () => JSON.stringify([canvas, agents.map((agent) => agent.name)]),
+    [canvas, agents],
+  );
+  const agentSuggestions = useAgentSuggestions(tool === 'ai' || newAgentAt !== null, suggestionKey, onSuggestAgents);
   const [newAgentName, setNewAgentName] = useState('');
   const [newShapeColor, setNewShapeColor] = useState(identity.color);
   /** Names this browser has given to agents, including one LiveObjects has not echoed back yet. */
@@ -671,7 +680,8 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
               point={newAgentAt}
               scale={scale}
               defaultName={newAgentName}
-              loadSuggestions={(signal) => onSuggestAgents(newAgentAt, signal)}
+              suggestions={agentSuggestions.suggestions}
+              refreshing={agentSuggestions.refreshing}
               onClose={() => setNewAgentAt(null)}
               onAdd={(name, job, model) => {
                 usedAgentNames.current.push(name);

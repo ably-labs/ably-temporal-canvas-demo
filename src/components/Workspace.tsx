@@ -213,7 +213,7 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
             activeAgentId={activeAgentId}
             onOpenAgent={openAgent}
             onAddAgent={createAgent}
-            onSuggestAgents={(point, signal) => suggestAgents(canvasId, agents.map((existing) => existing.name), point, signal)}
+            onSuggestAgents={(signal) => suggestAgents(canvasId, agents.map((existing) => existing.name), signal)}
             onSelectionChange={setSelectedIds}
           />
         </main>

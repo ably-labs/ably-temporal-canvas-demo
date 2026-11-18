@@ -70,14 +70,13 @@ export async function loadConversation(
 export async function suggestAgents(
   canvasId: string,
   takenNames: string[],
-  point: { x: number; y: number },
   signal?: AbortSignal,
 ): Promise<AgentSuggestion[]> {
   try {
     const response = await fetch('/api/suggestions', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ canvasId, takenNames, point }),
+      body: JSON.stringify({ canvasId, takenNames }),
       signal,
     });
     if (!response.ok) return [];

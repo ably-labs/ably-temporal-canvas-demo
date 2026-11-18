@@ -13,8 +13,10 @@ interface Props {
   point: { x: number; y: number };
   scale: number;
   defaultName: string;
-  /** Asks for agents that would suit the canvas as it is. Resolves with none when there are none to be had. */
-  loadSuggestions(signal: AbortSignal): Promise<AgentSuggestion[]>;
+  /** Agents that would suit the canvas. Undefined while the first are on their way, empty when there are none to be had. */
+  suggestions: AgentSuggestion[] | undefined;
+  /** The canvas has changed, and newer suggestions are on their way. */
+  refreshing: boolean;
   onAdd(name: string, job: string, model: string): void;
   onClose(): void;
 }
@@ -28,27 +30,14 @@ const FALLBACK_JOBS = [
   'Label every shape with a short description',
 ];
 
-export function AgentCreator({ point, scale, defaultName, loadSuggestions, onAdd, onClose }: Props) {
+export function AgentCreator({ point, scale, defaultName, suggestions, refreshing, onAdd, onClose }: Props) {
   const [name, setName] = useState(defaultName);
   const [job, setJob] = useState('');
   const [model, setModel] = useState(DEFAULT_MODEL_ID);
   const jobField = useRef<HTMLTextAreaElement>(null);
-  /** Undefined while the canvas is being read. Empty when nothing could be suggested from it. */
-  const [suggestions, setSuggestions] = useState<AgentSuggestion[]>();
 
   useEffect(() => {
     jobField.current?.focus();
-  }, []);
-
-  // The suggestions are for the canvas as it is when the form opens.
-  useEffect(() => {
-    const abort = new AbortController();
-    loadSuggestions(abort.signal).then((found) => {
-      if (!abort.signal.aborted) setSuggestions(found);
-    });
-    return () => abort.abort();
-    // Only when the form opens: it is made again for each place an agent is put.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // In a small window the canvas is smaller than this form, so the form sits along the bottom of the window.
@@ -120,6 +109,7 @@ export function AgentCreator({ point, scale, defaultName, loadSuggestions, onAdd
       <div className="mt-2" data-testid="agent-suggestions" data-state={suggestions === undefined ? 'loading' : suggestions.length > 0 ? 'ready' : 'fallback'}>
         <p className="mb-1 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
           {suggestions === undefined ? 'Reading the canvas for ideas…' : suggestions.length > 0 ? 'Ideas for this canvas' : 'Ideas'}
+          {refreshing && <span className="ml-1 font-normal tracking-normal text-slate-400 normal-case" data-testid="agent-suggestions-refreshing">· updating…</span>}
         </p>
         <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
           {suggestions === undefined &&
