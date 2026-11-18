@@ -77,6 +77,36 @@ describe('planToolCall', () => {
     expect(plan('create_shape', { ...input, text: '   ' }).type).toBe('error');
   });
 
+  it('draws a line between two points', () => {
+    const result = plan('create_line', { x1: 300, y1: 100, x2: 100, y2: 200, color: '#0F172A' });
+    expect(result).toMatchObject({
+      type: 'create',
+      key: 'shape_new1',
+      shape: { kind: 'line', x: 100, y: 100, width: 200, height: 100, flip: true, color: '#0f172a', z: 2 },
+      summary: 'Created line',
+    });
+    expect(result.type === 'create' && shapeEntries(result.shape).flip).toEqual({ data: { boolean: true } });
+  });
+
+  it('rejects a line with no length, a missing end or a bad colour', () => {
+    expect(plan('create_line', { x1: 5, y1: 5, x2: 5, y2: 5, color: '#0f172a' }).type).toBe('error');
+    expect(plan('create_line', { x1: 5, y1: 5, x2: 50, color: '#0f172a' }).type).toBe('error');
+    expect(plan('create_line', { x1: 5, y1: 5, x2: 50, y2: 50, color: 'black' }).type).toBe('error');
+  });
+
+  it('draws lines only with create_line, and never turns a line into another shape', () => {
+    expect(plan('create_shape', { kind: 'line', x: 0, y: 0, width: 50, height: 50, color: '#22c55e' })).toEqual({
+      type: 'error',
+      message: expect.stringContaining('create_line'),
+    });
+    const withLine = canvas(shape({ id: 'l1', kind: 'line', flip: true }));
+    expect(plan('update_shape', { id: 'l1', kind: 'rectangle' }, withLine).type).toBe('error');
+    expect(plan('update_shape', { id: 'a1', kind: 'line' }).type).toBe('error');
+    // Moving and recolouring a line works like any other shape, and keeps its direction.
+    const moved = plan('update_shape', { id: 'l1', x: 300, color: '#ef4444' }, withLine);
+    expect(applyPlan(withLine, moved).shapes[0]).toMatchObject({ x: 300, color: '#ef4444', flip: true });
+  });
+
   it('rejects a shape of an unknown kind', () => {
     expect(plan('create_shape', { kind: 'star', x: 0, y: 0, width: 50, height: 50, color: '#22c55e' }).type).toBe('error');
   });

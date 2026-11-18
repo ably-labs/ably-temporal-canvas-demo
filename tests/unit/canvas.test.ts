@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { buildCanvasUpdate, buildSystemPrompt, buildUserPrompt } from '../../shared/agent-prompt';
+import { buildCanvasUpdate, buildSystemPrompt, buildUserPrompt, describeShapeForModel } from '../../shared/agent-prompt';
 import {
   DEFAULT_BACKGROUND,
   estimateTextWidth,
   hasEditableText,
+  lineEndpoints,
+  lineFromEndpoints,
   nextZ,
   parseCanvas,
   readableTextColor,
   SHAPE_KINDS,
+  snapLineAngle,
   textFontSize,
 } from '../../shared/canvas';
 import {
@@ -77,6 +80,65 @@ describe('text shapes', () => {
 
   it('lets people edit the words of text and notes only', () => {
     expect(SHAPE_KINDS.filter(hasEditableText)).toEqual(['note', 'text']);
+    expect(SHAPE_KINDS).toContain('line');
+  });
+});
+
+describe('lines', () => {
+  it('stores a line as a box and a direction, and gives back the same two ends', () => {
+    const down = lineFromEndpoints({ x: 100, y: 100 }, { x: 300, y: 200 });
+    expect(down).toEqual({ x: 100, y: 100, width: 200, height: 100, flip: false });
+    expect(lineEndpoints(down)).toEqual([{ x: 100, y: 100 }, { x: 300, y: 200 }]);
+
+    const up = lineFromEndpoints({ x: 100, y: 200 }, { x: 300, y: 100 });
+    expect(up).toEqual({ x: 100, y: 100, width: 200, height: 100, flip: true });
+    expect(lineEndpoints(up)).toEqual([{ x: 100, y: 200 }, { x: 300, y: 100 }]);
+  });
+
+  it('does not depend on which end comes first', () => {
+    expect(lineFromEndpoints({ x: 300, y: 100 }, { x: 100, y: 200 })).toEqual(lineFromEndpoints({ x: 100, y: 200 }, { x: 300, y: 100 }));
+  });
+
+  it('keeps horizontal and vertical lines, as boxes 1 unit thick', () => {
+    expect(lineFromEndpoints({ x: 100, y: 50 }, { x: 400, y: 50 })).toEqual({ x: 100, y: 50, width: 300, height: 1, flip: false });
+    expect(lineFromEndpoints({ x: 70, y: 500 }, { x: 70, y: 100 })).toEqual({ x: 70, y: 100, width: 1, height: 400, flip: false });
+  });
+
+  it('keeps a line inside the canvas', () => {
+    const line = lineFromEndpoints({ x: -50, y: 900 }, { x: 5000, y: 900 });
+    expect(line.x).toBe(0);
+    expect(line.x + line.width).toBeLessThanOrEqual(1200);
+    expect(line.y + line.height).toBeLessThanOrEqual(800);
+  });
+
+  it('reads the direction back from the channel object, for lines only', () => {
+    const { shapes } = parseCanvas({
+      shape_l1: { kind: 'line', x: 1, y: 2, width: 30, height: 40, color: '#0f172a', flip: true },
+      shape_l2: { kind: 'line', x: 1, y: 2, width: 30, height: 40, color: '#0f172a' },
+      shape_r1: { kind: 'rectangle', x: 1, y: 2, width: 30, height: 40, color: '#0f172a', flip: true },
+    });
+    expect(shapes.map((shape) => shape.flip)).toEqual([true, false, undefined]);
+  });
+
+  it('snaps to the nearest 45 degrees and keeps the length', () => {
+    const flat = snapLineAngle({ x: 100, y: 100 }, { x: 300, y: 110 });
+    expect(flat.y).toBeCloseTo(100);
+    expect(flat.x).toBeCloseTo(100 + Math.hypot(200, 10));
+    const diagonal = snapLineAngle({ x: 0, y: 0 }, { x: 100, y: 80 });
+    expect(diagonal.x).toBeCloseTo(diagonal.y);
+    expect(snapLineAngle({ x: 5, y: 5 }, { x: 5, y: 5 })).toEqual({ x: 5, y: 5 });
+  });
+
+  it('shows the model a line by its two ends', () => {
+    const [line] = parseCanvas({ shape_l1: { kind: 'line', x: 100, y: 100, width: 200, height: 100, color: '#0f172a', flip: true, z: 3 } }).shapes;
+    expect(describeShapeForModel(line)).toEqual({
+      id: 'l1',
+      kind: 'line',
+      from: { x: 100, y: 200 },
+      to: { x: 300, y: 100 },
+      color: '#0f172a',
+      z: 3,
+    });
   });
 });
 

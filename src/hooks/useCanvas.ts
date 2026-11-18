@@ -83,4 +83,5 @@ export const DEFAULT_SHAPE_SIZE: Record<ShapeKind, { width: number; height: numb
   triangle: { width: 140, height: 120 },
   note: { width: 170, height: 130 },
   text: { width: 220, height: 48 },
+  line: { width: 160, height: 1 },
 };

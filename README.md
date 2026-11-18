@@ -12,6 +12,7 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
 | --- | --- | --- |
 | Select | `V` | Click a shape to select it, drag to move it, and drag a corner handle to resize it (hold `Shift` to keep its proportions). Double-click text or a sticky note to edit its words. |
 | Rectangle, Ellipse, Triangle, Sticky note | `R`, `O`, `G`, `N` | Click to place a shape of the default size, or drag to draw one. The tool then returns to Select with the new shape selected. A new note is ready to type into. |
+| Line | `L` | Drag from one end to the other. Hold `Shift` to snap to 45° steps. A selected line has a handle on each end: drag one to move that end. |
 | Text | `T` | Click to place text and type. `Enter` finishes. Text is one line with no background, and resizing it scales the font. Text left empty is removed. |
 | Colour | | Sets the colour of the selected shape or text, and of the next one you add. |
 | Delete | `Delete` | Removes the selected shape. |

@@ -1,5 +1,16 @@
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { CANVAS_HEIGHT, CANVAS_WIDTH, clamp, hasEditableText, type Shape, textFontSize } from '../../shared/canvas';
+import {
+  CANVAS_HEIGHT,
+  CANVAS_WIDTH,
+  clamp,
+  hasEditableText,
+  lineEndpoints,
+  lineFromEndpoints,
+  type Point,
+  type Shape,
+  snapLineAngle,
+  textFontSize,
+} from '../../shared/canvas';
 import type { PromptTarget } from '../../shared/protocol';
 import { type CanvasApi, DEFAULT_SHAPE_SIZE } from '../hooks/useCanvas';
 import type { Identity } from '../lib/identity';
@@ -34,7 +45,10 @@ interface Resize {
   corner: Corner;
   /** The shape's bounds when the drag began. The corner opposite `corner` stays where it was. */
   start: Bounds;
-  bounds: Bounds;
+  /** For a line, `flip` changes when the dragged end crosses the other one. */
+  bounds: Bounds & { flip?: boolean };
+  /** Lines only: the end that is not being dragged. */
+  fixedEnd?: Point;
 }
 
 /** A shape being drawn with a shape tool: the pointer went down at `start` and is now at `end`. */
@@ -57,8 +71,15 @@ const AI_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#8b5cf6" stroke="#fff" stroke-width="1.2" d="M12 2l1.9 5.6a3 3 0 0 0 1.9 1.9L21.4 11.4a.6.6 0 0 1 0 1.2l-5.6 1.9a3 3 0 0 0-1.9 1.9L12 22l-1.9-5.6a3 3 0 0 0-1.9-1.9l-5.6-1.9a.6.6 0 0 1 0-1.2l5.6-1.9a3 3 0 0 0 1.9-1.9L12 2z"/></svg>',
 )}") 12 12, pointer`;
 
+/** The corners that carry a handle: all four, or for a line the two it runs between. */
+function handleCorners(shape: Shape): readonly Corner[] {
+  if (shape.kind !== 'line') return CORNERS;
+  return shape.flip ? ['sw', 'ne'] : ['nw', 'se'];
+}
+
 /** The rectangle a draft covers, kept inside the canvas. */
-function draftBounds(draft: Draft): Pick<Shape, 'x' | 'y' | 'width' | 'height'> {
+function draftBounds(draft: Draft): Pick<Shape, 'x' | 'y' | 'width' | 'height' | 'flip'> {
+  if (draft.kind === 'line') return lineFromEndpoints(draft.start, draft.end);
   const x = Math.round(Math.min(draft.start.x, draft.end.x));
   const y = Math.round(Math.min(draft.start.y, draft.end.y));
   return {
@@ -222,8 +243,19 @@ export function Canvas({ api, identity, onAsk }: Props) {
     }
     const corner = (event.target as Element).closest('[data-handle]')?.getAttribute('data-handle');
     if (isCorner(corner) && selectedShape) {
-      const { x, y, width, height } = selectedShape;
-      setResize({ shapeId: selectedShape.id, corner, start: { x, y, width, height }, bounds: { x, y, width, height } });
+      const { x, y, width, height, flip } = selectedShape;
+      // A line's handles are its two ends: the one that was not pressed stays where it is.
+      const fixedEnd =
+        selectedShape.kind === 'line'
+          ? lineEndpoints(selectedShape).find((end) => end.x !== cornerPoint(selectedShape, corner).x)
+          : undefined;
+      setResize({
+        shapeId: selectedShape.id,
+        corner,
+        start: { x, y, width, height },
+        bounds: { x, y, width, height, ...(selectedShape.kind === 'line' ? { flip } : {}) },
+        fixedEnd,
+      });
       return;
     }
     if (shape) {
@@ -249,11 +281,14 @@ export function Canvas({ api, identity, onAsk }: Props) {
     const point = toCanvas(event);
     setCursor(point);
     if (tool === 'ai') setHoveredId(shapeIdAt(event));
-    if (draft) return setDraft({ ...draft, end: point });
+    // Shift snaps a line to the nearest 45 degrees.
+    if (draft) return setDraft({ ...draft, end: draft.kind === 'line' && event.shiftKey ? snapLineAngle(draft.start, point) : point });
     if (resize) {
       // Shift keeps the shape's proportions. Text always keeps them: its height is its font size.
       const keepAspect = event.shiftKey || findShape(resize.shapeId)?.kind === 'text';
-      const bounds = resizeFromCorner(resize.start, resize.corner, point, keepAspect);
+      const bounds = resize.fixedEnd
+        ? lineFromEndpoints(resize.fixedEnd, event.shiftKey ? snapLineAngle(resize.fixedEnd, point) : point)
+        : resizeFromCorner(resize.start, resize.corner, point, keepAspect);
       setResize({ ...resize, bounds });
       if (performance.now() - lastWrite.current > WRITE_INTERVAL_MS) {
         lastWrite.current = performance.now();
@@ -277,7 +312,11 @@ export function Canvas({ api, identity, onAsk }: Props) {
 
   const finishDraft = (finished: Draft) => {
     const drawn = draftBounds(finished);
-    const wasDrawn = drawn.width >= MIN_DRAWN_SIZE && drawn.height >= MIN_DRAWN_SIZE;
+    const isLine = finished.kind === 'line';
+    // A line is drawn once it has some length. Other shapes need some size both ways.
+    const wasDrawn = isLine
+      ? Math.hypot(drawn.width, drawn.height) >= MIN_DRAWN_SIZE
+      : drawn.width >= MIN_DRAWN_SIZE && drawn.height >= MIN_DRAWN_SIZE;
     const size = wasDrawn ? { width: drawn.width, height: drawn.height } : DEFAULT_SHAPE_SIZE[finished.kind];
     // A click places the default size centred on the pointer. A drag uses the drawn rectangle.
     const origin = wasDrawn ? drawn : { x: finished.start.x - size.width / 2, y: finished.start.y - size.height / 2 };
@@ -288,6 +327,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
       y: Math.round(clamp(origin.y, 0, CANVAS_HEIGHT - size.height)),
       color: newShapeColor,
       text: '',
+      ...(isLine ? { flip: wasDrawn && drawn.flip === true } : {}),
     });
     // Like tldraw and Excalidraw: after one shape, return to the select tool with it selected.
     setTool('select');
@@ -339,7 +379,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
     tool === 'ai' ? AI_CURSOR
     : tool === 'text' ? 'text'
     : isDrawTool(tool) ? 'crosshair'
-    : resize ? HANDLE_CURSOR[resize.corner]
+    : resize ? (resize.fixedEnd ? 'move' : HANDLE_CURSOR[resize.corner])
     : drag?.moved ? 'grabbing'
     : 'default';
   // Handles keep their on-screen size whatever the canvas is scaled to.
@@ -347,7 +387,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
   const handleShape =
     tool === 'select' && selectedShape && !drag?.moved && editingId !== selectedShape.id ? positioned(selectedShape) : undefined;
   const draftShape: Shape | null =
-    draft && draftBounds(draft).width >= 2 && draftBounds(draft).height >= 2
+    draft && (draft.kind === 'line' ? Math.hypot(draftBounds(draft).width, draftBounds(draft).height) >= 3 : draftBounds(draft).width >= 2 && draftBounds(draft).height >= 2)
       ? { id: 'draft', kind: draft.kind, ...draftBounds(draft), color: newShapeColor, text: '', z: 0 }
       : null;
 
@@ -396,6 +436,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
             {handleShape && (
               <g data-testid="resize-handles">
                 <rect
+                  visibility={handleShape.kind === 'line' ? 'hidden' : undefined}
                   x={handleShape.x}
                   y={handleShape.y}
                   width={handleShape.width}
@@ -405,7 +446,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
                   strokeWidth={1 / Math.max(scale, 0.01)}
                   pointerEvents="none"
                 />
-                {CORNERS.map((corner) => {
+                {handleCorners(handleShape).map((corner) => {
                   const point = cornerPoint(handleShape, corner);
                   return (
                     <rect
@@ -420,7 +461,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
                       fill="#ffffff"
                       stroke="#2563eb"
                       strokeWidth={1.5 / Math.max(scale, 0.01)}
-                      style={{ cursor: HANDLE_CURSOR[corner] }}
+                      style={{ cursor: handleShape.kind === 'line' ? 'move' : HANDLE_CURSOR[corner] }}
                     />
                   );
                 })}

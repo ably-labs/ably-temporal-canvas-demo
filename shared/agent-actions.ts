@@ -11,18 +11,20 @@ import {
   CANVAS_HEIGHT,
   CANVAS_WIDTH,
   type CanvasSnapshot,
+  type Point,
   type Shape,
   clamp,
   describeShape,
+  isBoxKind,
   isHexColor,
   isShapeId,
-  isShapeKind,
+  lineFromEndpoints,
   nextZ,
   shapeCenter,
   shapeKey,
 } from './canvas.js';
 
-export const TOOL_NAMES = ['create_shape', 'update_shape', 'delete_shape', 'set_background'] as const;
+export const TOOL_NAMES = ['create_shape', 'create_line', 'update_shape', 'delete_shape', 'set_background'] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 export interface AgentToolCall {
@@ -47,11 +49,6 @@ export interface MapRemoveOp {
 
 export type PlannedOp = MapSetOp | MapRemoveOp;
 
-export interface Point {
-  x: number;
-  y: number;
-}
-
 export type ActionPlan =
   /** Create a shape map and attach it to the channel object under `key`. */
   | { type: 'create'; key: string; shape: Shape; summary: string; point: Point }
@@ -71,7 +68,7 @@ const asRecord = (value: unknown): Record<string, unknown> =>
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 const MIN_SIZE = 10;
-const KIND_ERROR = 'kind must be rectangle, ellipse, triangle, note or text.';
+const KIND_ERROR = 'kind must be rectangle, ellipse, triangle, note or text. Draw a line with create_line.';
 const MAX_TEXT = 200;
 
 function findShape(canvas: CanvasSnapshot, id: unknown): Shape | undefined {
@@ -95,11 +92,12 @@ export function shapeEntries(shape: Shape): Record<string, { data: ObjectValue }
     color: { data: { string: shape.color } },
     text: { data: { string: shape.text } },
     z: { data: { number: shape.z } },
+    ...(shape.kind === 'line' ? { flip: { data: { boolean: shape.flip === true } } } : {}),
   };
 }
 
 function planCreate(input: Record<string, unknown>, canvas: CanvasSnapshot, context: PlanContext): ActionPlan {
-  if (!isShapeKind(input.kind)) return { type: 'error', message: KIND_ERROR };
+  if (!isBoxKind(input.kind)) return { type: 'error', message: KIND_ERROR };
   if (!isHexColor(input.color)) return { type: 'error', message: 'color must be a hex colour such as #3b82f6.' };
   if (input.kind === 'text' && (typeof input.text !== 'string' || !input.text.trim())) {
     return { type: 'error', message: 'A text shape needs its text.' };
@@ -127,6 +125,26 @@ function planCreate(input: Record<string, unknown>, canvas: CanvasSnapshot, cont
   };
 }
 
+function planLine(input: Record<string, unknown>, canvas: CanvasSnapshot, context: PlanContext): ActionPlan {
+  if (!isHexColor(input.color)) return { type: 'error', message: 'color must be a hex colour such as #3b82f6.' };
+  for (const key of ['x1', 'y1', 'x2', 'y2'] as const) {
+    if (!isFiniteNumber(input[key])) return { type: 'error', message: `${key} must be a number.` };
+  }
+  const from = { x: input.x1 as number, y: input.y1 as number };
+  const to = { x: input.x2 as number, y: input.y2 as number };
+  if (Math.hypot(to.x - from.x, to.y - from.y) < 1) return { type: 'error', message: 'A line needs two different end points.' };
+  const id = context.newShapeId();
+  const shape: Shape = {
+    id,
+    kind: 'line',
+    ...lineFromEndpoints(from, to),
+    color: input.color.toLowerCase(),
+    text: '',
+    z: nextZ(canvas.shapes),
+  };
+  return { type: 'create', key: shapeKey(id), shape, summary: 'Created line', point: shapeCenter(shape) };
+}
+
 function planUpdate(input: Record<string, unknown>, canvas: CanvasSnapshot): ActionPlan {
   const shape = findShape(canvas, input.id);
   if (!shape) return unknownShape(input.id, canvas);
@@ -144,7 +162,8 @@ function planUpdate(input: Record<string, unknown>, canvas: CanvasSnapshot): Act
     set('color', input.color.toLowerCase(), `colour to ${input.color.toLowerCase()}`);
   }
   if (input.kind !== undefined) {
-    if (!isShapeKind(input.kind)) return { type: 'error', message: KIND_ERROR };
+    if (shape.kind === 'line') return { type: 'error', message: 'A line cannot become another kind of shape.' };
+    if (!isBoxKind(input.kind)) return { type: 'error', message: KIND_ERROR };
     set('kind', input.kind, `kind to ${input.kind}`);
   }
   if (input.text !== undefined) {
@@ -177,7 +196,10 @@ function planUpdate(input: Record<string, unknown>, canvas: CanvasSnapshot): Act
   for (const key of Object.keys(next) as (keyof Shape)[]) {
     if (next[key] === shape[key]) continue;
     const raw = next[key];
-    ops.push({ path, mapSet: { key, value: typeof raw === 'number' ? { number: raw } : { string: raw } } });
+    if (raw === undefined) continue;
+    const value: ObjectValue =
+      typeof raw === 'number' ? { number: raw } : typeof raw === 'boolean' ? { boolean: raw } : { string: raw };
+    ops.push({ path, mapSet: { key, value } });
   }
   return {
     type: 'ops',
@@ -213,6 +235,8 @@ export function planToolCall(call: AgentToolCall, canvas: CanvasSnapshot, contex
   switch (call.toolName as ToolName) {
     case 'create_shape':
       return planCreate(input, canvas, context);
+    case 'create_line':
+      return planLine(input, canvas, context);
     case 'update_shape':
       return planUpdate(input, canvas);
     case 'delete_shape':

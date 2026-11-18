@@ -8,11 +8,17 @@
  * starting point: it resized a shape again, and reported a drawing it had just made as already
  * there. In the conversation, each snapshot has a place in time, and says what it includes.
  */
-import { CANVAS_HEIGHT, CANVAS_WIDTH, type CanvasSnapshot, PALETTE, type Shape } from './canvas.js';
+import { CANVAS_HEIGHT, CANVAS_WIDTH, type CanvasSnapshot, lineEndpoints, PALETTE, type Shape } from './canvas.js';
 import type { PromptInput } from './protocol.js';
 
 /** A shape as the model sees it. */
-export function describeShapeForModel({ id, kind, x, y, width, height, color, text, z }: Shape) {
+export function describeShapeForModel(shape: Shape) {
+  const { id, kind, x, y, width, height, color, text, z } = shape;
+  if (kind === 'line') {
+    // A line is easier to reason about by its two ends than by its box.
+    const [from, to] = lineEndpoints(shape);
+    return { id, kind, from, to, color, z };
+  }
   return { id, kind, x, y, width, height, color, text, z };
 }
 
@@ -31,6 +37,7 @@ export function buildSystemPrompt(collaborators: string[]): string {
     "A shape's x and y are its top-left corner. Shapes are rectangle, ellipse, triangle, note or text.",
     'A note is a sticky note that shows its text. A text shape is one line of plain text with no background: its colour is the text colour, the font size is 0.6 times its height, and its width should be about 0.34 times its height for each character.',
     'To write words on the canvas, such as a title or a label, create a text shape. Put it over or beside the thing it labels.',
+    'Draw a straight line with create_line, which takes its two end points. A line is shown to you by its ends, as "from" and "to". To move one end of a line, delete the line and create a new one.',
     `Colours are 6-digit hex strings. Prefer this palette unless asked for something else: ${PALETTE.join(', ')}.`,
     '',
     'How a request works:',

@@ -21,6 +21,7 @@ export const TOOLS: ToolDefinition[] = [
   { tool: 'rectangle', label: 'Rectangle', shortcut: 'R', icon: <rect x="3.5" y="5" width="15" height="12" rx="2" {...stroke} /> },
   { tool: 'ellipse', label: 'Ellipse', shortcut: 'O', icon: <ellipse cx="11" cy="11" rx="7.5" ry="6.5" {...stroke} /> },
   { tool: 'triangle', label: 'Triangle', shortcut: 'G', icon: <path d="M11 4l7.5 13h-15L11 4z" {...stroke} /> },
+  { tool: 'line', label: 'Line', shortcut: 'L', icon: <path d="M4.5 17.5l13-13" {...stroke} /> },
   { tool: 'note', label: 'Sticky note', shortcut: 'N', icon: <path d="M4 4h14v9l-5 5H4V4zM18 13h-5v5" {...stroke} /> },
   { tool: 'text', label: 'Text', shortcut: 'T', icon: <path d="M5 6V4.5h12V6M11 4.5v13M8.5 17.5h5" {...stroke} /> },
 ];

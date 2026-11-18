@@ -5,10 +5,10 @@
  */
 import { tool } from 'ai';
 import { z } from 'zod';
-import { CANVAS_HEIGHT, CANVAS_WIDTH, SHAPE_KINDS } from '../shared/canvas.js';
+import { BOX_KINDS, CANVAS_HEIGHT, CANVAS_WIDTH } from '../shared/canvas.js';
 
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/).describe('A 6-digit hex colour, for example #3b82f6.');
-const kind = z.enum(SHAPE_KINDS);
+const kind = z.enum(BOX_KINDS);
 const x = z.number().min(0).max(CANVAS_WIDTH).describe('Left edge, in canvas units.');
 const y = z.number().min(0).max(CANVAS_HEIGHT).describe('Top edge, in canvas units.');
 const width = z.number().min(10).max(CANVAS_WIDTH);
@@ -20,6 +20,16 @@ export const canvasTools = {
   create_shape: tool({
     description: 'Add a new shape to the canvas. Use kind "text" to write words on the canvas.',
     inputSchema: z.object({ kind, x, y, width, height, color, text: text.optional() }),
+  }),
+  create_line: tool({
+    description: 'Draw a straight line between two points on the canvas.',
+    inputSchema: z.object({
+      x1: x.describe('X of the first end.'),
+      y1: y.describe('Y of the first end.'),
+      x2: x.describe('X of the second end.'),
+      y2: y.describe('Y of the second end.'),
+      color,
+    }),
   }),
   update_shape: tool({
     description:

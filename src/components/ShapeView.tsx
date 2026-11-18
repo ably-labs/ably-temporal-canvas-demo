@@ -1,4 +1,4 @@
-import { readableTextColor, type Shape, textFontSize } from '../../shared/canvas';
+import { LINE_THICKNESS, lineEndpoints, readableTextColor, type Shape, textFontSize } from '../../shared/canvas';
 import { TEXT_FONT_FAMILY, TEXT_FONT_WEIGHT } from '../lib/measure-text';
 
 interface Props {
@@ -25,6 +25,27 @@ export function ShapeView({ shape, selected, aiHighlight, cursor, editing = fals
 
   let outline;
   switch (shape.kind) {
+    case 'line': {
+      const [from, to] = lineEndpoints(shape);
+      const ends = { x1: from.x, y1: from.y, x2: to.x, y2: to.y, strokeLinecap: 'round' as const };
+      outline = (
+        <>
+          {/* A wide, invisible stroke, so a thin line is easy to press. */}
+          <line {...ends} stroke="transparent" strokeWidth={LINE_THICKNESS + 14} pointerEvents="stroke" />
+          {(selected || aiHighlight) && (
+            <line
+              {...ends}
+              stroke={aiHighlight ? '#a855f7' : '#2563eb'}
+              strokeWidth={LINE_THICKNESS + 6}
+              strokeOpacity={0.35}
+              pointerEvents="none"
+            />
+          )}
+          <line {...ends} stroke={color} strokeWidth={LINE_THICKNESS} pointerEvents="none" style={{ transition: 'stroke 250ms ease' }} />
+        </>
+      );
+      break;
+    }
     case 'text': {
       // Words with no background. The transparent box is what the pointer hits.
       const fontSize = textFontSize(height);
@@ -94,7 +115,7 @@ export function ShapeView({ shape, selected, aiHighlight, cursor, editing = fals
       style={{ cursor }}
     >
       {outline}
-      {shape.text && shape.kind !== 'text' && !editing && (
+      {shape.text && shape.kind !== 'text' && shape.kind !== 'line' && !editing && (
         <foreignObject x={x} y={y} width={width} height={height} pointerEvents="none">
           <div
             className="flex h-full w-full items-center justify-center overflow-hidden p-2 text-center text-[15px] font-medium leading-tight break-words"

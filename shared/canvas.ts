@@ -17,7 +17,10 @@ export const CANVAS_HEIGHT = 800;
 export const DEFAULT_BACKGROUND = '#f8fafc';
 export const SHAPE_KEY_PREFIX = 'shape_';
 
-export const SHAPE_KINDS = ['rectangle', 'ellipse', 'triangle', 'note', 'text'] as const;
+/** The kinds that fill a box. */
+export const BOX_KINDS = ['rectangle', 'ellipse', 'triangle', 'note', 'text'] as const;
+export type BoxKind = (typeof BOX_KINDS)[number];
+export const SHAPE_KINDS = [...BOX_KINDS, 'line'] as const;
 export type ShapeKind = (typeof SHAPE_KINDS)[number];
 
 export interface Shape {
@@ -31,7 +34,20 @@ export interface Shape {
   text: string;
   /** Stacking order: higher is in front. */
   z: number;
+  /**
+   * Lines only. A line runs between two opposite corners of its box: top-left to bottom-right, or
+   * bottom-left to top-right when `flip` is true. Keeping a line as a box lets it be moved and
+   * stored like every other shape.
+   */
+  flip?: boolean;
 }
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export const LINE_THICKNESS = 4;
 
 export interface CanvasSnapshot {
   background: string;
@@ -91,7 +107,56 @@ export function parseShape(id: string, raw: unknown): Shape | undefined {
     color: isHexColor(value.color) ? value.color : '#64748b',
     text: typeof value.text === 'string' ? value.text : '',
     z: finite(value.z, 0),
+    ...(value.kind === 'line' ? { flip: value.flip === true } : {}),
   };
+}
+
+export function isBoxKind(value: unknown): value is BoxKind {
+  return typeof value === 'string' && (BOX_KINDS as readonly string[]).includes(value);
+}
+
+/** The two ends of a line, left end first. */
+export function lineEndpoints(line: Pick<Shape, 'x' | 'y' | 'width' | 'height' | 'flip'>): [Point, Point] {
+  const { x, y, width, height } = line;
+  return line.flip
+    ? [
+        { x, y: y + height },
+        { x: x + width, y },
+      ]
+    : [
+        { x, y },
+        { x: x + width, y: y + height },
+      ];
+}
+
+/**
+ * The box and direction of the line between two points. A box is at least 1 unit each way, so a
+ * horizontal or vertical line is off by at most 1 unit over its length, which nobody can see.
+ */
+export function lineFromEndpoints(a: Point, b: Point): Pick<Shape, 'x' | 'y' | 'width' | 'height' | 'flip'> {
+  const clampX = (value: number) => clamp(Math.round(value), 0, CANVAS_WIDTH);
+  const clampY = (value: number) => clamp(Math.round(value), 0, CANVAS_HEIGHT);
+  const [ax, ay, bx, by] = [clampX(a.x), clampY(a.y), clampX(b.x), clampY(b.y)];
+  const width = Math.max(1, Math.abs(bx - ax));
+  const height = Math.max(1, Math.abs(by - ay));
+  return {
+    x: Math.min(Math.min(ax, bx), CANVAS_WIDTH - width),
+    y: Math.min(Math.min(ay, by), CANVAS_HEIGHT - height),
+    width,
+    height,
+    flip: (bx - ax) * (by - ay) < 0,
+  };
+}
+
+/** Moves `end` so the line from `start` lies on the nearest multiple of 45 degrees. */
+export function snapLineAngle(start: Point, end: Point): Point {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const length = Math.hypot(dx, dy);
+  if (length === 0) return end;
+  const step = Math.PI / 4;
+  const angle = Math.round(Math.atan2(dy, dx) / step) * step;
+  return { x: start.x + Math.cos(angle) * length, y: start.y + Math.sin(angle) * length };
 }
 
 /**
