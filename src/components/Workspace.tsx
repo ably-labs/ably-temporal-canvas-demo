@@ -11,7 +11,7 @@ import { STARTERS } from '../../shared/starters';
 import { newAgentId, suggestAgentColor } from '../lib/agents';
 import { addAgent, removeAgent, sendPrompt, setModel, suggestAgents } from '../lib/api';
 import type { Identity } from '../lib/identity';
-import { promptUser } from '../lib/push';
+import { promptUser, pushDeviceId } from '../lib/push';
 import { AgentChat } from './AgentChat';
 import { AgentPanel } from './AgentPanel';
 import { AvatarStack, RobotIcon, SparkleIcon } from './AvatarStack';
@@ -67,7 +67,10 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
   // Enter the space, so this user appears in everyone's avatar stack and can share a cursor.
   useEffect(() => {
     if (!space) return;
-    space.enter({ name: identity.name, color: identity.color, kind: 'user' }).catch((error) => {
+    // With notifications on, the profile says how to reach this browser, so that an agent can tell
+    // this person how a turn went if they leave the canvas while it is working.
+    const deviceId = pushDeviceId();
+    space.enter({ name: identity.name, color: identity.color, kind: 'user', ...(deviceId ? { deviceId } : {}) }).catch((error) => {
       console.error('[space] enter failed', error);
     });
     return () => {
@@ -83,6 +86,13 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
   }, [activeAgentId, activeAgent, canvas.ready, firstPrompts]);
 
   const push = usePushNotifications(setNotice);
+  // Turning notifications on or off changes how this browser can be reached, for everyone to see.
+  useEffect(() => {
+    if (!space || (push.state !== 'on' && push.state !== 'off')) return;
+    const deviceId = push.state === 'on' ? pushDeviceId() : undefined;
+    // Fails before the space has been entered, and entering sends the same profile anyway.
+    space.updateProfileData({ name: identity.name, color: identity.color, kind: 'user', ...(deviceId ? { deviceId } : {}) }).catch(() => undefined);
+  }, [space, identity, push.state]);
   const target: PromptTarget = selectedIds.length > 0 ? { type: 'shapes', shapeIds: selectedIds } : { type: 'canvas' };
 
   const askCanvasAgent = async (text: string) => {

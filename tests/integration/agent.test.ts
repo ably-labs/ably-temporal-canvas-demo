@@ -19,6 +19,7 @@ import {
   CANVAS_WORKFLOW_TYPE,
   channelNameFor,
   TURN_MESSAGE_NAME,
+  spaceChannelNameFor,
   agentWorkflowId,
   workflowIdForCanvas,
 } from '../../shared/config.js';
@@ -98,7 +99,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
    * With `lateJoiner`, a second client loads the stored conversation as soon as the first action
    * lands, and rewinds the channel to its serial, as a browser that opens mid-turn does.
    */
-  async function runPrompt(model: LanguageModel, text: string, options: { lateJoiner?: boolean } = {}) {
+  async function runPrompt(model: LanguageModel, text: string, options: { lateJoiner?: boolean; user?: PromptInput['user']; leavesMidTurn?: Required<PromptInput['user']> } = {}) {
     const canvasId = `test-${randomUUID().slice(0, 8)}`;
     const workflowId = workflowIdForCanvas(canvasId);
     const channelName = channelNameFor(process.env.CHANNEL_NAMESPACE, workflowId);
@@ -127,8 +128,17 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       id: randomUUID(),
       text,
       target: { type: 'shapes', shapeIds: [seedShape.id] },
-      user: { clientId: 'user-test0001', name: 'Tess' },
+      user: options.user ?? { clientId: 'user-test0001', name: 'Tess' },
     };
+
+    // Someone who is on the canvas when the turn begins, as a browser with notifications on is: in
+    // the presence set of the canvas's space, with its device id in its profile. They leave when
+    // the agent's first change lands.
+    const leaver = options.leavesMidTurn;
+    const leaverClient = leaver ? createRealtimeClient({ key: ablyApiKey, clientId: leaver.clientId }) : undefined;
+    const leaverPresence = leaverClient?.channels.get(spaceChannelNameFor(channelName)).presence;
+    await leaverPresence?.enter({ profileUpdate: { id: 'p1', current: { name: leaver!.name, deviceId: leaver!.deviceId } } });
+    void firstActionSeen.then(() => leaverPresence?.leave());
 
     try {
       const handle = await env.client.workflow.signalWithStart(CANVAS_WORKFLOW_TYPE, {
@@ -164,6 +174,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       await new Promise((resolve) => setTimeout(resolve, 1500));
       afterClient.close();
       joinerClient?.close();
+      leaverClient?.close();
 
       await handle.terminate('test finished');
       return { prompt, observed, state, stored, canvas, joiner, afterCompletion: after.observed };
@@ -642,6 +653,64 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     } finally {
       await setup.stop();
     }
+  });
+
+  it.skipIf(liveModel)('tells someone who has left how their request went, when the agent does not', async () => {
+    const { model, calls } = scriptedModel([
+      { text: 'The canvas is empty.' },
+      { text: 'Drawing it. ', toolCalls: [{ toolName: 'create_shape', input: { kind: 'rectangle', x: 100, y: 100, width: 100, height: 100, color: RED } }] },
+      { text: 'The square is drawn.' },
+      { text: '{"watch": false, "goal": ""}' },
+    ]);
+    // Tess gives the agent its job, and is not in the canvas's presence set. The agent never calls notify_person.
+    const setup = await canvasWithAgent(model, 'Draw a red square.', [], undefined, tessWithDevice);
+    try {
+      await setup.turnsDone(1);
+      const turn = (await setup.childState())!.conversation.turns[0];
+      expect(turn.actions.map((action) => [action.tool, action.ok, action.summary])).toEqual([
+        ['create_shape', true, expect.any(String)],
+        ['notify_person', true, 'Notified Tess: The square is drawn.'],
+      ]);
+      expect(setup.chat.actions.map((action) => action.tool)).toContain('notify_person');
+      // After its change, the agent was told again who is on the canvas and who is not.
+      expect(JSON.stringify(calls()[2].prompt)).toContain('not on the canvas now, and so see nothing you do or say: Tess');
+    } finally {
+      await setup.stop();
+    }
+  });
+
+  it.skipIf(liveModel)('has the canvas\'s own agent tell someone who has left how their request went', async () => {
+    const { model } = scriptedModel([
+      { text: 'Making it red. ', toolCalls: [{ toolName: 'update_shape', input: { id: seedShape.id, color: RED } }] },
+      { text: 'The rectangle is red.' },
+    ]);
+    // Tess asks, and is not in the canvas's presence set.
+    const { stored, observed } = await runPrompt(model, 'Make this red', { user: { clientId: 'user-test0002', name: 'Tess', deviceId: 'device-test-0002' } });
+    expect(stored.turns[0].actions.map((action) => [action.tool, action.ok, action.summary])).toEqual([
+      ['update_shape', true, expect.any(String)],
+      ['notify_person', true, 'Notified Tess: The rectangle is red.'],
+    ]);
+    expect(observed.actions.map((action) => action.tool)).toContain('notify_person');
+    // How to reach her browser stays out of the chat everyone reads.
+    expect(stored.turns[0].user).toEqual({ clientId: 'user-test0002', name: 'Tess' });
+  });
+
+  it.skipIf(liveModel)('tells someone who was on the canvas when a turn began, and left during it, how it went', async () => {
+    // The second step is slow, so the turn is still running when the person leaves.
+    const { model } = scriptedModel(
+      [
+        { text: 'Making it red. ', toolCalls: [{ toolName: 'update_shape', input: { id: seedShape.id, color: RED } }] },
+        { text: 'The rectangle is now red, as asked, and nothing else on the canvas has been changed at all.' },
+      ],
+      { chunkDelayInMs: 200 },
+    );
+    // Ravi did not ask for anything: he was only on the canvas. Tess asked, and has no device.
+    const ravi = { clientId: `user-${randomUUID().replace(/-/g, '').slice(0, 12)}`, name: 'Ravi', deviceId: 'device-test-0003' };
+    const { stored } = await runPrompt(model, 'Make this red', { leavesMidTurn: ravi });
+    expect(stored.turns[0].actions.map((action) => [action.tool, action.summary])).toEqual([
+      ['update_shape', expect.any(String)],
+      ['notify_person', 'Notified Ravi: The rectangle is now red, as asked, and nothing else on the canvas has been changed at all.'],
+    ]);
   });
 
   it.skipIf(!liveModel)('notifies the person who gave it a job once it is done, when they have left the canvas (real model)', async () => {

@@ -186,14 +186,19 @@ the canvas has a `notify_person` tool, which takes a name and a short message.
 2. **The agent's workflow remembers who asked.** For each person who has asked it for something it
    keeps their client id, their name and their device id. The device id stays in workflow state: the
    stored chat, which every browser loads, holds the name and client id only.
-3. **The agent is told who has left.** Each turn, the workflow reads the presence set of the canvas's
-   space over REST. The system prompt lists who is on the canvas, and which of the people the agent
-   has worked for are not.
+3. **The agent is told who has left.** The workflow reads the presence set of the canvas's space
+   over REST when a turn begins, and again after each step of it, since a person can leave while the
+   agent works. The agent is told who is on the canvas, and which of the people it has worked for
+   are not.
 4. **The workflow decides whether to send.** When the model calls `notify_person`, the workflow
    reads presence again. If the person is there, nothing is sent, and the model is told so. If they
    are not, the workflow calls `push.admin.publish({ deviceId }, …)`. Both calls go through the
    Temporal plugin, so they are activities. The chat shows the outcome as an action.
-5. **The service worker shows it.** It shows the notification, and on a press opens
+5. **The workflow makes sure.** At the end of every turn, of every agent, the workflow notifies
+   anyone who was on the canvas when the turn began and has left since, with the agent's closing
+   words. The person who asked counts as there at the start. A browser with notifications on puts
+   its device id in its Spaces profile, so someone who was only watching can be reached too.
+6. **The service worker shows it.** It shows the notification, and on a press opens
    `/?canvas=<id>&agent=<id>`, which opens that agent's chat.
 
 A notification is addressed to a device and not to a client id, because this demo has no login: each
