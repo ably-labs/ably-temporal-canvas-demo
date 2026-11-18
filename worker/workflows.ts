@@ -98,6 +98,7 @@ import {
   type StoredTurn,
   type TurnEvent,
 } from '../shared/protocol.js';
+import { type AgentSuggestion, buildSuggestionPrompt, parseSuggestions, SUGGESTION_MODEL } from '../shared/suggestions.js';
 import type { CanvasActivities, StepToolCall } from './activities.js';
 
 /** The tool an agent keeps its notes with. It matches `REMEMBER_TOOL` in `tools.ts`, which a workflow cannot import. */
@@ -349,6 +350,33 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
       await continueAsNew<typeof canvasWorkflow>({ ...input, conversation, pending: queue, agents, model });
     }
   }
+}
+
+// One quick question to the model, for the form that adds an agent. The form does not wait long.
+const { askModel: askModelQuickly } = proxyActivities<CanvasActivities>({
+  startToCloseTimeout: '20 seconds',
+  heartbeatTimeout: '10 seconds',
+  retry: { maximumAttempts: 2 },
+});
+
+export interface SuggestAgentsInput {
+  canvasChannelName: string;
+  /** Names of the agents already on the canvas. */
+  takenNames: string[];
+  /** Where the new agent will stand. */
+  point?: { x: number; y: number };
+}
+
+/**
+ * Suggests agents to add to a canvas: it reads the canvas through the Ably Temporal plugin, asks
+ * the model what would be useful on it, and returns the names and jobs. The API runs it while the
+ * form that adds an agent is open, and it keeps nothing.
+ */
+export async function suggestAgentsWorkflow(input: SuggestAgentsInput): Promise<AgentSuggestion[]> {
+  const canvas = parseCanvas(await ably.channels.get(input.canvasChannelName).object.get());
+  const { system, prompt } = buildSuggestionPrompt({ canvas, takenNames: input.takenNames, point: input.point });
+  const answer = await askModelQuickly({ system, prompt, modelId: SUGGESTION_MODEL });
+  return parseSuggestions(answer, input.takenNames);
 }
 
 /**

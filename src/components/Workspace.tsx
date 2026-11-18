@@ -7,8 +7,9 @@ import { useAgentFeed } from '../hooks/useAgentFeed';
 import { useCanvas } from '../hooks/useCanvas';
 import { matchesQuery, useMediaQuery, WIDE_QUERY } from '../hooks/useMediaQuery';
 import { type PushState, usePushNotifications } from '../hooks/usePushNotifications';
+import { STARTERS } from '../../shared/starters';
 import { newAgentId, suggestAgentColor } from '../lib/agents';
-import { addAgent, removeAgent, sendPrompt, setModel } from '../lib/api';
+import { addAgent, removeAgent, sendPrompt, setModel, suggestAgents } from '../lib/api';
 import type { Identity } from '../lib/identity';
 import { promptUser } from '../lib/push';
 import { AgentChat } from './AgentChat';
@@ -212,6 +213,7 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
             activeAgentId={activeAgentId}
             onOpenAgent={openAgent}
             onAddAgent={createAgent}
+            onSuggestAgents={(point, signal) => suggestAgents(canvasId, agents.map((existing) => existing.name), point, signal)}
             onSelectionChange={setSelectedIds}
           />
         </main>
@@ -352,6 +354,7 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
                 turns={canvasFeed.turns}
                 emptyHint="Ask the canvas agent about the canvas here. To put an agent on the canvas itself, choose Ask AI in the toolbar and click where it should stand. Everyone sees the requests, the replies and the edits as they happen."
                 placeholder="Ask about the canvas…"
+                starters={STARTERS}
                 selectedCount={selectedIds.length}
                 onAsk={askCanvasAgent}
               />

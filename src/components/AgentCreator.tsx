@@ -4,6 +4,7 @@
  */
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from '../../shared/canvas';
+import type { AgentSuggestion } from '../../shared/suggestions';
 import { COMPACT_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { SparkleIcon } from './AvatarStack';
 import { DEFAULT_MODEL_ID, ModelPicker } from './ModelPicker';
@@ -12,26 +13,42 @@ interface Props {
   point: { x: number; y: number };
   scale: number;
   defaultName: string;
+  /** Asks for agents that would suit the canvas as it is. Resolves with none when there are none to be had. */
+  loadSuggestions(signal: AbortSignal): Promise<AgentSuggestion[]>;
   onAdd(name: string, job: string, model: string): void;
   onClose(): void;
 }
 
 const WIDTH = 320;
-const HEIGHT_ESTIMATE = 395;
-const SUGGESTIONS = [
+const HEIGHT_ESTIMATE = 470;
+/** Offered when no suggestions could be made from the canvas. Each keeps the name in the form. */
+const FALLBACK_JOBS = [
   'Draw a small house with a garden next to you',
   'Tidy the canvas: line the shapes up in a neat row',
   'Label every shape with a short description',
 ];
 
-export function AgentCreator({ point, scale, defaultName, onAdd, onClose }: Props) {
+export function AgentCreator({ point, scale, defaultName, loadSuggestions, onAdd, onClose }: Props) {
   const [name, setName] = useState(defaultName);
   const [job, setJob] = useState('');
   const [model, setModel] = useState(DEFAULT_MODEL_ID);
   const jobField = useRef<HTMLTextAreaElement>(null);
+  /** Undefined while the canvas is being read. Empty when nothing could be suggested from it. */
+  const [suggestions, setSuggestions] = useState<AgentSuggestion[]>();
 
   useEffect(() => {
     jobField.current?.focus();
+  }, []);
+
+  // The suggestions are for the canvas as it is when the form opens.
+  useEffect(() => {
+    const abort = new AbortController();
+    loadSuggestions(abort.signal).then((found) => {
+      if (!abort.signal.aborted) setSuggestions(found);
+    });
+    return () => abort.abort();
+    // Only when the form opens: it is made again for each place an agent is put.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // In a small window the canvas is smaller than this form, so the form sits along the bottom of the window.
@@ -100,21 +117,46 @@ export function AgentCreator({ point, scale, defaultName, onAdd, onClose }: Prop
         />
       </label>
 
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {SUGGESTIONS.map((suggestion) => (
-          <button
-            key={suggestion}
-            type="button"
-            onClick={() => {
-              setJob(suggestion);
-              jobField.current?.focus();
-            }}
-            data-testid="agent-suggestion"
-            className="rounded-full bg-violet-50 px-2.5 py-1 text-left text-xs text-violet-700 hover:bg-violet-100"
-          >
-            {suggestion}
-          </button>
-        ))}
+      <div className="mt-2" data-testid="agent-suggestions" data-state={suggestions === undefined ? 'loading' : suggestions.length > 0 ? 'ready' : 'fallback'}>
+        <p className="mb-1 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+          {suggestions === undefined ? 'Reading the canvas for ideas…' : suggestions.length > 0 ? 'Ideas for this canvas' : 'Ideas'}
+        </p>
+        <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+          {suggestions === undefined &&
+            [0, 1, 2].map((index) => <div key={index} className="h-9 shrink-0 animate-pulse rounded-lg bg-violet-50" aria-hidden="true" />)}
+          {suggestions?.map((suggestion) => (
+            <button
+              key={suggestion.name}
+              type="button"
+              onClick={() => {
+                setName(suggestion.name.slice(0, 24));
+                setJob(suggestion.job);
+                jobField.current?.focus();
+              }}
+              data-testid="agent-suggestion"
+              className="rounded-lg bg-violet-50 px-2.5 py-1.5 text-left text-xs text-violet-800 hover:bg-violet-100"
+            >
+              <span className="font-semibold">{suggestion.name}</span>
+              <span className="text-violet-400"> · </span>
+              {suggestion.job}
+            </button>
+          ))}
+          {suggestions?.length === 0 &&
+            FALLBACK_JOBS.map((fallback) => (
+              <button
+                key={fallback}
+                type="button"
+                onClick={() => {
+                  setJob(fallback);
+                  jobField.current?.focus();
+                }}
+                data-testid="agent-suggestion"
+                className="rounded-lg bg-violet-50 px-2.5 py-1.5 text-left text-xs text-violet-800 hover:bg-violet-100"
+              >
+                {fallback}
+              </button>
+            ))}
+        </div>
       </div>
 
       <button

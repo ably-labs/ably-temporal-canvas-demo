@@ -27,6 +27,7 @@ import type { ActionEvent, PromptInput, StoredConversation, StreamHeaders, TurnE
 import { createCanvasWorker } from '../../worker/create-worker.js';
 import type { AgentWorkflowState, CanvasWorkflowState } from '../../worker/workflows.js';
 import { ablyApiKey, liveModel, temporalCliPath } from '../support/env.js';
+import { SUGGEST_WORKFLOW_TYPE } from '../../shared/suggestions.js';
 import { type ScriptedStep, scriptedModel } from '../support/mock-model.js';
 
 const RED = '#ef4444';
@@ -262,6 +263,49 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     expect(afterCompletion.actions).toEqual([]);
     expect(afterCompletion.turns.filter((turn) => turn.status !== 'completed')).toEqual([]);
     expect(afterCompletion.turns.length).toBeLessThanOrEqual(1);
+  });
+
+  it.skipIf(liveModel)('suggests agents to add from what is on the canvas', async () => {
+    const canvasId = `test-${randomUUID().slice(0, 8)}`;
+    const canvasChannelName = channelNameFor(process.env.CHANNEL_NAMESPACE, workflowIdForCanvas(canvasId));
+    const taskQueue = `test-${canvasId}`;
+    await http.channels.get(canvasChannelName).object.publish({
+      path: shapeKey(seedShape.id),
+      mapCreate: { semantics: 'lww', entries: shapeEntries(seedShape) },
+    });
+
+    const answer = JSON.stringify([
+      { name: 'Pixel', job: 'This name is taken.' },
+      { name: 'Painter', job: 'Paint the blue rectangle a new colour every time someone moves it.' },
+      { name: 'Framer', job: 'Draw a frame around the blue rectangle and keep it there.' },
+    ]);
+    const { model, calls } = scriptedModel([{ text: `Here are some ideas:\n${answer}` }]);
+    const { worker, run } = await createCanvasWorker({
+      connection: env.nativeConnection,
+      namespace: env.namespace ?? 'default',
+      ablyApiKey,
+      model,
+      taskQueue,
+    });
+    const running = run();
+    try {
+      const suggestions = await env.client.workflow.execute(SUGGEST_WORKFLOW_TYPE, {
+        workflowId: `suggest-${canvasId}`,
+        taskQueue,
+        args: [{ canvasChannelName, takenNames: ['Pixel'], point: { x: 300, y: 300 } }],
+      });
+      expect(suggestions).toEqual([
+        { name: 'Painter', job: 'Paint the blue rectangle a new colour every time someone moves it.' },
+        { name: 'Framer', job: 'Draw a frame around the blue rectangle and keep it there.' },
+      ]);
+      // The model was shown the canvas as it is, read by the workflow, and the names it may not use.
+      const asked = JSON.stringify(calls()[0].prompt);
+      expect(asked).toContain(seedShape.id);
+      expect(asked).toContain('Names that are taken: Pixel.');
+    } finally {
+      worker.shutdown();
+      await running;
+    }
   });
 
   it.skipIf(liveModel)('lets a client that opens mid-turn catch up from the stored serial', async () => {

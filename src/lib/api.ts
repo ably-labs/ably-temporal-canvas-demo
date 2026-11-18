@@ -6,6 +6,7 @@ import type {
   SetModelBody,
   StoredConversation,
 } from '../../shared/protocol';
+import type { AgentSuggestion } from '../../shared/suggestions';
 
 async function post(path: string, body: unknown): Promise<void> {
   const response = await fetch(path, {
@@ -59,5 +60,30 @@ export async function loadConversation(
     return { conversation: { turns: body.turns ?? [], serial: body.serial } };
   } catch (error) {
     return { conversation: { turns: [] }, error: error instanceof Error ? error.message : 'The conversation could not be loaded' };
+  }
+}
+
+/**
+ * Asks for agents that would suit the canvas as it is now. Resolves with none when the suggestions
+ * cannot be had: the form then offers its fixed ones.
+ */
+export async function suggestAgents(
+  canvasId: string,
+  takenNames: string[],
+  point: { x: number; y: number },
+  signal?: AbortSignal,
+): Promise<AgentSuggestion[]> {
+  try {
+    const response = await fetch('/api/suggestions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ canvasId, takenNames, point }),
+      signal,
+    });
+    if (!response.ok) return [];
+    const body = (await response.json()) as { suggestions?: AgentSuggestion[] };
+    return Array.isArray(body.suggestions) ? body.suggestions : [];
+  } catch {
+    return [];
   }
 }

@@ -15,6 +15,7 @@ import {
 } from '../../shared/canvas';
 import { type CanvasApi, DEFAULT_SHAPE_SIZE } from '../hooks/useCanvas';
 import type { Identity } from '../lib/identity';
+import type { AgentSuggestion } from '../../shared/suggestions';
 import { suggestAgentName } from '../lib/agents';
 import { measureTextWidth } from '../lib/measure-text';
 import { boundsBetween, clampGroupDelta, shapesInBounds, toggleSelected } from '../lib/selection';
@@ -36,6 +37,8 @@ interface Props {
   onOpenAgent(agentId: string): void;
   /** The Ask AI tool was used: put an agent at `point`, with `job` as the first message to it. */
   onAddAgent(agent: { name: string; x: number; y: number; model: string }, job: string): void;
+  /** The form that adds an agent has opened at `point`: suggest agents that suit the canvas as it is. */
+  onSuggestAgents(point: { x: number; y: number }, signal: AbortSignal): Promise<AgentSuggestion[]>;
   /** The selected shapes changed. A message to an agent refers to them. */
   onSelectionChange(shapeIds: string[]): void;
 }
@@ -120,7 +123,7 @@ function draftBounds(draft: Draft): Pick<Shape, 'x' | 'y' | 'width' | 'height' |
   };
 }
 
-export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, onSelectionChange }: Props) {
+export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, onSuggestAgents, onSelectionChange }: Props) {
   const { canvas, agents, ready, addShape, updateShape, removeShape, moveAgent } = api;
   const svgRef = useRef<SVGSVGElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -668,6 +671,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
               point={newAgentAt}
               scale={scale}
               defaultName={newAgentName}
+              loadSuggestions={(signal) => onSuggestAgents(newAgentAt, signal)}
               onClose={() => setNewAgentAt(null)}
               onAdd={(name, job, model) => {
                 usedAgentNames.current.push(name);

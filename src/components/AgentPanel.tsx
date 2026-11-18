@@ -1,5 +1,6 @@
 /** A chat with one agent: who asked for what, the streamed reply, and the actions it took. */
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from 'react';
+import type { Starter } from '../../shared/starters';
 import type { Turn } from '../hooks/useAgentFeed';
 
 interface Props {
@@ -9,6 +10,8 @@ interface Props {
   placeholder: string;
   /** How many shapes are selected. A message refers to them. */
   selectedCount: number;
+  /** Ready-made requests, offered as buttons above the message box. Pressing one sends it. */
+  starters?: readonly Starter[];
   onAsk(text: string): void;
 }
 
@@ -19,7 +22,7 @@ function targetLabel(turn: Turn): string {
   return 'about the canvas';
 }
 
-export function AgentPanel({ turns, emptyHint, placeholder, selectedCount, onAsk }: Props) {
+export function AgentPanel({ turns, emptyHint, placeholder, selectedCount, starters, onAsk }: Props) {
   const [text, setText] = useState('');
   const end = useRef<HTMLDivElement>(null);
   const last = turns.at(-1);
@@ -101,6 +104,25 @@ export function AgentPanel({ turns, emptyHint, placeholder, selectedCount, onAsk
       </div>
 
       <form onSubmit={submit} className="border-t border-slate-200 p-3">
+        {starters && starters.length > 0 && (
+          <div className="mb-2" data-testid="starters">
+            <p className="mb-1 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">Set up a game</p>
+            <div className="flex flex-wrap gap-1.5">
+              {starters.map((starter) => (
+                <button
+                  key={starter.id}
+                  type="button"
+                  title={starter.prompt}
+                  onClick={() => onAsk(starter.prompt)}
+                  data-testid="starter"
+                  className="rounded-full bg-violet-50 px-2.5 py-1 text-xs text-violet-700 hover:bg-violet-100"
+                >
+                  {starter.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {selectedCount > 0 && (
           <p className="mb-2 inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-1 text-xs text-blue-800" data-testid="target-chip">
             <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />

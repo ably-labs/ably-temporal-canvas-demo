@@ -17,7 +17,7 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
 | Text | `T` | Click to place text and type. `Enter` finishes. Text is one line with no background, and resizing it scales the font. Text left empty is removed. |
 | Colour | | Sets the colour of the selected shape or text, and of the next one you add. |
 | Delete | `Delete` | Removes the selected shape. |
-| Ask AI | `A` | Click where a new agent should stand, give it a name and tell it its job. The job becomes the first message of your chat with it. |
+| Ask AI | `A` | Click where a new agent should stand, give it a name and tell it its job. The form suggests three agents that suit what is on the canvas: pick one to fill in its name and job. The job becomes the first message of your chat with it. |
 
 `Esc` closes a popover, then returns to Select, then clears the selection.
 
@@ -27,6 +27,13 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
   is working on, with its status underneath ("Thinking", "Recolouring the rectangle"). Click a sprite
   to open its chat in the panel, or drag it to move it. Several agents work at the same time. The
   Remove button in an agent's chat takes it off the canvas.
+- **The Canvas Agent sets up games.** Its chat has buttons that send a ready-made request: noughts
+  and crosses, draughts, chess, hangman, a sliding puzzle and a maze. Each asks for a board with every
+  piece as its own shape, so people and agents can move the pieces. The requests are in
+  `shared/starters.ts`.
+- **The form that adds an agent suggests agents for the canvas as it is.** On a noughts and crosses
+  board it offers, for example, an opponent that plays O, a referee and a coach. On an empty canvas it
+  offers things to start. If no suggestion arrives, it offers three fixed jobs.
 - **An agent studies the canvas before it starts.** When you add an agent, it first works out what
   the shapes already on the canvas form, and which parts of its job are already there. Ask one to play
   tic-tac-toe on a board you have drawn, and it uses your board. Its sprite shows "Studying the
@@ -86,6 +93,10 @@ canvasWorkflow   canvas-<canvas>            channel ai:canvas-<canvas>
 - **Adding an agent**: the browser creates the sprite in LiveObjects and calls `POST /api/agents`,
   which signals the canvas's workflow. The workflow starts the agent as a child workflow, with the job
   as its first prompt.
+- **Suggesting agents**: when the form opens, the browser calls `POST /api/suggestions`. The function
+  runs `suggestAgentsWorkflow` and waits for its result. The workflow reads the canvas through the
+  Temporal plugin and asks the fastest model for three names and jobs, in one activity on the worker.
+  It takes a few seconds, and the form shows placeholders until it answers.
 - **Chatting with an agent**: `POST /api/prompt` with an `agentId` signals that agent's workflow
   directly. Without one, it signals the canvas's workflow, for the Canvas Agent.
 - **Removing an agent**: `DELETE /api/agents` signals the canvas's workflow, which cancels the child
@@ -345,7 +356,7 @@ long-running process.
 ## Layout
 
 ```
-api/        Vercel functions: token signing, prompts, agents and models -> workflow signals, conversation <- workflow query
+api/        Vercel functions: token signing, prompts, agents and models -> workflow signals, conversation <- workflow query, suggestions <- a short workflow
 dev/        Vite plugin that serves api/ during local development
 server/     Environment helpers for the worker and the functions
 shared/     Canvas model, tool-call planning, prompts, naming. Pure, used by browser, workflow and tests
