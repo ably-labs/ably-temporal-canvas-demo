@@ -35,3 +35,30 @@ export function promptUser(identity: Identity): PromptUser {
   const deviceId = pushDeviceId();
   return { clientId: identity.clientId, name: identity.name, ...(deviceId ? { deviceId } : {}) };
 }
+
+/**
+ * Whether the browser itself can receive a push now: notifications are allowed, and the service
+ * worker holds a push subscription. Ably's registration is worth nothing without both.
+ */
+export async function browserIsSubscribed(): Promise<boolean> {
+  if (!pushSupported() || Notification.permission !== 'granted') return false;
+  try {
+    const registrations = await navigator.serviceWorker.getRegistrations();
+    const subscriptions = await Promise.all(registrations.map((registration) => registration.pushManager.getSubscription()));
+    return subscriptions.some((subscription) => subscription !== null);
+  } catch {
+    return false;
+  }
+}
+
+/** Forgets what the Ably SDK keeps about this browser's push registration, and the device id with it. */
+export function forgetPushRegistration(): void {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('ably.push.')) localStorage.removeItem(key);
+    }
+  } catch {
+    // Storage is unavailable, so there is nothing kept to forget.
+  }
+  storePushDeviceId(undefined);
+}

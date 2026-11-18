@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PubSubClient } from '@ably/pubsub-device';
 import { usePubSubClient } from '@ably/pubsub-device/react';
-import { pushDeviceId, pushSupported, storePushDeviceId } from '../lib/push';
+import { browserIsSubscribed, forgetPushRegistration, pushDeviceId, pushSupported, storePushDeviceId } from '../lib/push';
 
 /** `blocked`: the person refused notifications in the browser, and only they can allow them again. */
 export type PushState = 'unsupported' | 'off' | 'on' | 'blocked' | 'working';
@@ -20,6 +20,20 @@ export function usePushNotifications(onError: (message: string) => void): { stat
   const client = usePubSubClient() as PubSubClient;
   const [state, setState] = useState<PushState>(currentState);
 
+  // Notifications look on, but the browser has dropped its subscription: they are off.
+  useEffect(() => {
+    if (currentState() !== 'on') return;
+    let cancelled = false;
+    browserIsSubscribed().then((subscribed) => {
+      if (cancelled || subscribed) return;
+      storePushDeviceId(undefined);
+      setState(currentState());
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Another tab of this browser turned notifications on or off.
   useEffect(() => {
     const onStorage = () => setState((previous) => (previous === 'working' ? previous : currentState()));
@@ -33,8 +47,23 @@ export function usePushNotifications(onError: (message: string) => void): { stat
     setState('working');
     (async () => {
       if (turnOn) {
+        // Ask for permission first, while the press still counts as the person's own act. The
+        // steps below wait on the network, and a browser may not show the prompt after that.
+        if (Notification.permission === 'default' && (await Notification.requestPermission()) !== 'granted') return;
+        // The SDK remembers that this browser was registered, and then `activate()` does nothing.
+        // But the browser can lose what the registration stands on: the permission is reset, or
+        // the site's data is cleared. So a registration the browser no longer backs is dropped
+        // first, and `activate()` starts again: it asks for permission and subscribes afresh.
+        if (!(await browserIsSubscribed())) {
+          await client.push.deactivate().catch((error) => console.warn('[push] could not drop the old registration', error));
+        }
         // Registers the service worker, asks for permission, and registers the browser with Ably.
         await client.push.activate();
+        if (!(await browserIsSubscribed())) {
+          // The old registration could not be dropped. Forget it, so that a reload starts clean.
+          forgetPushRegistration();
+          throw new Error('the browser is not subscribed. Reload the page and try again');
+        }
         storePushDeviceId((await client.getDevice()).id);
       } else {
         storePushDeviceId(undefined);
