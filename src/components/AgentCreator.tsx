@@ -5,17 +5,18 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from '../../shared/canvas';
 import { SparkleIcon } from './AvatarStack';
+import { DEFAULT_MODEL_ID, ModelPicker } from './ModelPicker';
 
 interface Props {
   point: { x: number; y: number };
   scale: number;
   defaultName: string;
-  onAdd(name: string, job: string): void;
+  onAdd(name: string, job: string, model: string): void;
   onClose(): void;
 }
 
 const WIDTH = 320;
-const HEIGHT_ESTIMATE = 345;
+const HEIGHT_ESTIMATE = 395;
 const SUGGESTIONS = [
   'Draw a small house with a garden next to you',
   'Tidy the canvas: line the shapes up in a neat row',
@@ -25,6 +26,7 @@ const SUGGESTIONS = [
 export function AgentCreator({ point, scale, defaultName, onAdd, onClose }: Props) {
   const [name, setName] = useState(defaultName);
   const [job, setJob] = useState('');
+  const [model, setModel] = useState(DEFAULT_MODEL_ID);
   const jobField = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -37,7 +39,7 @@ export function AgentCreator({ point, scale, defaultName, onAdd, onClose }: Prop
 
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
-    if (job.trim()) onAdd(name.trim() || defaultName, job.trim());
+    if (job.trim()) onAdd(name.trim() || defaultName, job.trim(), model);
   };
 
   return (
@@ -69,6 +71,11 @@ export function AgentCreator({ point, scale, defaultName, onAdd, onClose }: Prop
           className="w-full rounded-md border border-slate-300 px-2 py-1 text-sm outline-none focus:border-violet-500"
         />
       </label>
+
+      <div className="mb-2">
+        <span className="mb-1 block text-[11px] font-semibold tracking-wide text-slate-500 uppercase">Model</span>
+        <ModelPicker value={model} onChange={setModel} label="Model for the new agent" testId="agent-model" />
+      </div>
 
       <label className="block">
         <span className="mb-1 block text-[11px] font-semibold tracking-wide text-slate-500 uppercase">Its job</span>

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { config as loadDotenv } from 'dotenv';
 import { NativeConnection } from '@temporalio/worker';
 import { gateway } from '@ai-sdk/gateway';
+import { resolveModelId } from '../shared/models.js';
 import { TASK_QUEUE } from '../shared/config.js';
 import { agentModel, requireEnv, temporalConnectionOptions, temporalEnv } from '../server/env.js';
 import { createCanvasWorker } from './create-worker.js';
@@ -23,14 +24,16 @@ async function main() {
     connection,
     namespace: temporal.namespace,
     ablyApiKey,
-    model: gateway(modelId),
+    // Each agent can have its own model. Only Anthropic models on the list are accepted, and
+    // anything else, or no choice, gets the default.
+    model: (chosen) => gateway(resolveModelId(chosen, modelId)),
   });
 
   const shutdown = () => worker.shutdown();
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
 
-  console.log(`[worker] ${temporal.address} namespace=${temporal.namespace} taskQueue=${TASK_QUEUE} model=${modelId}`);
+  console.log(`[worker] ${temporal.address} namespace=${temporal.namespace} taskQueue=${TASK_QUEUE} defaultModel=${modelId}`);
   try {
     await run();
   } finally {

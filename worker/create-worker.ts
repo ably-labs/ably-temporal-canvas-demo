@@ -15,7 +15,11 @@ export interface CanvasWorkerOptions {
   connection: NativeConnection;
   namespace: string;
   ablyApiKey: string;
-  model: LanguageModel;
+  /**
+   * The model to call for an agent, given the model chosen for it, if any. A single model can be
+   * passed instead, which every agent then uses: the tests pass a scripted one.
+   */
+  model: LanguageModel | ((modelId?: string) => LanguageModel);
   taskQueue?: string;
   poolSize?: number;
 }
@@ -48,7 +52,11 @@ export async function createCanvasWorker(options: CanvasWorkerOptions): Promise<
       namespace,
       taskQueue: options.taskQueue ?? TASK_QUEUE,
       workflowsPath: fileURLToPath(new URL('./workflows.ts', import.meta.url)),
-      activities: createActivities({ pool, objectIds, model }),
+      activities: createActivities({
+        pool,
+        objectIds,
+        resolveModel: typeof model === 'function' ? model : () => model,
+      }),
       // Lets workflow code call Ably: canvas reads and writes, status messages, presence checks.
       plugins: [new AblyHttpPlugin({ clientOptions: { key: ablyApiKey, plugins: { LiveObjects } } })],
       // Send each activity heartbeat within a second, so a cancel reaches a streaming step quickly.

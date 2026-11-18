@@ -3,6 +3,8 @@
  * This module must stay free of I/O and Node APIs: the Temporal workflow bundle imports it.
  */
 
+import { isAgentModel } from './models.js';
+
 /** What the user pointed at when they asked the agent for something. */
 export type PromptTarget =
   /** One or more selected shapes. */
@@ -70,6 +72,16 @@ export interface NewAgent {
   x: number;
   y: number;
   color: string;
+  /** The model the agent uses. Unset, it uses the default. */
+  model?: string;
+}
+
+/** Sets the model an agent uses from now on. */
+export interface SetModelBody {
+  canvasId: string;
+  /** The agent on the canvas. Without it, the model is for the canvas's own agent. */
+  agentId?: string;
+  model: string;
 }
 
 export interface AddAgentBody {
@@ -181,5 +193,7 @@ export function validateNewAgent(value: unknown): NewAgent {
     x: Math.round(agent.x as number),
     y: Math.round(agent.y as number),
     color: agent.color.toLowerCase(),
+    // Only a model on the list is passed on. Anything else means the default.
+    ...(isAgentModel(agent.model) ? { model: agent.model } : {}),
   };
 }

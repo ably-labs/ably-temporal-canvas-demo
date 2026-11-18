@@ -2,7 +2,7 @@
  * Environment configuration shared by the worker and the API functions.
  * Never import this from workflow code or from the browser.
  */
-import { DEFAULT_MODEL } from '../shared/config.js';
+import { resolveModelId } from '../shared/models.js';
 
 export interface TemporalEnv {
   address: string;
@@ -34,6 +34,7 @@ export function channelTemplate(env: NodeJS.ProcessEnv = process.env): string | 
   return env.CHANNEL_NAMESPACE?.trim() || undefined;
 }
 
+/** The model an agent uses when nobody has chosen one for it: AGENT_MODEL, if it is an Anthropic model. */
 export function agentModel(env: NodeJS.ProcessEnv = process.env): string {
-  return env.AGENT_MODEL?.trim() || DEFAULT_MODEL;
+  return resolveModelId(undefined, env.AGENT_MODEL);
 }

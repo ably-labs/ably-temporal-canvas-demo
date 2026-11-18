@@ -11,13 +11,13 @@ import { createHttpClient, createRealtimeClient, type InboundMessage } from '@ab
 import { LiveObjects } from '@ably/pubsub-server/liveobjects';
 import { vercelDecoder } from '@ably/ai-transport/vercel';
 import type { LanguageModel } from 'ai';
+import { DEFAULT_MODEL } from '../../shared/models.js';
 import { shapeEntries } from '../../shared/agent-actions.js';
 import { agentKey, parseAgents, parseCanvas, type Shape, shapeKey } from '../../shared/canvas.js';
 import {
   ACTION_MESSAGE_NAME,
   CANVAS_WORKFLOW_TYPE,
   channelNameFor,
-  DEFAULT_MODEL,
   TURN_MESSAGE_NAME,
   agentWorkflowId,
   workflowIdForCanvas,
@@ -307,7 +307,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     const canvasChannelName = channelNameFor(template, workflowId);
     const taskQueue = `test-${canvasId}`;
     const object = http.channels.get(canvasChannelName).object;
-    const agent = { id: 'ag3nt001', name: 'Pixel', x: 600, y: 400, color: '#8b5cf6' };
+    const agent = { id: 'ag3nt001', name: 'Pixel', x: 600, y: 400, color: '#8b5cf6', model: 'anthropic/claude-haiku-5.5' };
     const childId = agentWorkflowId(canvasId, agent.id);
     const agentChannelName = channelNameFor(template, childId);
 
@@ -350,11 +350,16 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       { text: 'Nothing more to do.' },
       { text: '{"watch": true, "goal": "Every rectangle on the canvas is red."}' },
     ]);
+    // Which model each model call asked the worker for.
+    const modelsAsked: (string | undefined)[] = [];
     const { worker, run } = await createCanvasWorker({
       connection: env.nativeConnection,
       namespace: env.namespace ?? 'default',
       ablyApiKey,
-      model,
+      model: (modelId) => {
+        modelsAsked.push(modelId);
+        return model;
+      },
       taskQueue,
     });
     const running = run();
@@ -407,6 +412,14 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       expect(sprite.at(-1)).toMatch(/^idle\|\|/);
       expect(sprite.at(-1)).not.toContain(`${agent.x},${agent.y}`);
 
+      // Every model call so far used the model the agent was added with, the goal included.
+      expect(afterJob.model).toBe('anthropic/claude-haiku-5.5');
+      await expect.poll(() => modelsAsked.length, { timeout: 30_000 }).toBe(3);
+      expect(new Set(modelsAsked)).toEqual(new Set(['anthropic/claude-haiku-5.5']));
+
+      // Its model is changed, and its next turn uses the new one.
+      await child.signal('setModel', 'anthropic/claude-opus-5.5');
+
       // The canvas's workflow knows its agents, and a later message goes straight to the agent.
       expect((await parent.query<CanvasWorkflowState>('state')).agents).toEqual([
         { id: agent.id, name: 'Pixel', workflowId: childId, channelName: agentChannelName },
@@ -415,6 +428,12 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       await expect.poll(async () => (await childState())?.completedTurns, { timeout: 60_000, interval: 250 }).toBe(2);
       // The job stays in what the model is shown.
       expect(JSON.stringify(calls()[3].prompt)).toContain('Keep every rectangle red.');
+      expect(modelsAsked[3]).toBe('anthropic/claude-opus-5.5');
+      expect((await childState())!.model).toBe('anthropic/claude-opus-5.5');
+
+      // The canvas's own agent has its own model, set the same way.
+      await parent.signal('setModel', 'anthropic/claude-sonnet-5.5');
+      await expect.poll(async () => (await parent.query<CanvasWorkflowState>('state')).model).toBe('anthropic/claude-sonnet-5.5');
 
       // Removing the agent cancels its workflow and takes its sprite off the canvas.
       await parent.signal('removeAgent', agent.id);

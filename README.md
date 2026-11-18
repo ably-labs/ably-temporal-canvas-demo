@@ -36,6 +36,9 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
   new rule, and it works out its goal again.
 - **The Canvas Agent** has no sprite. Its chat is the first tab of the panel, for questions and
   requests about the canvas as a whole.
+- **Each agent has its own model.** Pick it when you add an agent, or change it at the top of an
+  agent's chat, the Canvas Agent's included. The choice applies from the agent's next model call.
+  The models are Anthropic's, listed in `shared/models.ts`.
 - **A message refers to the selected shapes.** With shapes selected, the chat box says so, and the
   agent is told which shapes you mean.
 
@@ -115,6 +118,15 @@ agents with clashing goals cannot go round for ever. A person's edit starts the 
 
 The notice says only that something changed. The agent reads the canvas itself, so a missed or
 late notice loses nothing: the next one covers every change since the agent last looked.
+
+## Choosing a model
+
+- The models on offer are in `shared/models.ts`, by their ids on the Vercel AI Gateway. They are
+  Anthropic models only.
+- A choice is sent to the agent's workflow with `POST /api/model`, which signals it. The workflow
+  keeps the model id and passes it with every model call, so the worker's activities call the right
+  model. The choice is also written to LiveObjects, so everyone on the canvas sees it.
+- The worker accepts only ids on the list. Anything else, or no choice, gets the default.
 
 ## How a prompt flows
 
@@ -230,7 +242,7 @@ Names are lower-cased, and anything other than letters and digits becomes a hyph
 | `AI_GATEWAY_API_KEY` | Vercel AI Gateway key, for the model. |
 | `CHANNEL_NAMESPACE` | Channel name template containing `{workflowId}`. Its namespace needs the **Message annotations, updates, deletes, and appends** channel rule, which AI Transport requires. |
 | `CANVAS_NAME` | Optional. The canvas to open when the URL names none. Defaults to `main`. |
-| `AGENT_MODEL` | Optional. Defaults to `anthropic/claude-sonnet-4.5`. |
+| `AGENT_MODEL` | Optional. The model an agent uses until someone picks another. It must be an Anthropic model on the AI Gateway. Defaults to `anthropic/claude-sonnet-4.5`. |
 | `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_API_KEY` | Optional. Unset means the local dev server. |
 
 ## Tests
@@ -265,7 +277,7 @@ long-running process.
 ## Layout
 
 ```
-api/        Vercel functions: token signing, prompts, agents and canvas changes -> workflow signals, conversation <- workflow query
+api/        Vercel functions: token signing, prompts, agents, models and canvas changes -> workflow signals, conversation <- workflow query
 dev/        Vite plugin that serves api/ during local development
 server/     Environment helpers for the worker and the functions
 shared/     Canvas model, tool-call planning, prompts, naming. Pure, used by browser, workflow and tests

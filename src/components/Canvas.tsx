@@ -34,7 +34,7 @@ interface Props {
   /** A sprite was pressed: open that agent's chat. */
   onOpenAgent(agentId: string): void;
   /** The Ask AI tool was used: put an agent at `point`, with `job` as the first message to it. */
-  onAddAgent(agent: { name: string; x: number; y: number }, job: string): void;
+  onAddAgent(agent: { name: string; x: number; y: number; model: string }, job: string): void;
   /** The selected shapes changed. A message to an agent refers to them. */
   onSelectionChange(shapeIds: string[]): void;
 }
@@ -619,7 +619,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
                 <AgentSprite
                   ghost
                   active
-                  agent={{ id: 'new', name: newAgentName, ...newAgentAt, color: '#8b5cf6', status: 'idle', statusText: '', goal: '' }}
+                  agent={{ id: 'new', name: newAgentName, ...newAgentAt, color: '#8b5cf6', status: 'idle', statusText: '', goal: '', model: '' }}
                 />
               </g>
             )}
@@ -665,9 +665,9 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
               scale={scale}
               defaultName={newAgentName}
               onClose={() => setNewAgentAt(null)}
-              onAdd={(name, job) => {
+              onAdd={(name, job, model) => {
                 usedAgentNames.current.push(name);
-                onAddAgent({ name, ...newAgentAt }, job);
+                onAddAgent({ name, model, ...newAgentAt }, job);
                 setNewAgentAt(null);
                 // The agent is on the canvas: go back to selecting, as after drawing a shape.
                 setTool('select');

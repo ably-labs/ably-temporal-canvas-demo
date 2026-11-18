@@ -8,6 +8,7 @@ import { useObject } from '@ably/pubsub-device/liveobjects/react';
 import {
   type AgentActor,
   agentKey,
+  CANVAS_AGENT_MODEL_KEY,
   type CanvasSnapshot,
   nextZ,
   parseAgents,
@@ -34,6 +35,11 @@ export interface CanvasApi {
   addAgent(agent: AgentActor): void;
   moveAgent(id: string, position: { x: number; y: number }): void;
   removeAgent(id: string): void;
+  /** Records the model chosen for an agent on its sprite, so everyone sees the choice. */
+  setAgentModel(id: string, model: string): void;
+  /** The model chosen for the canvas's own agent. Empty for the default. */
+  canvasAgentModel: string;
+  setCanvasAgentModel(model: string): void;
 }
 
 const report = (action: string) => (error: unknown) => console.error(`[canvas] ${action} failed`, error);
@@ -119,8 +125,28 @@ export function useCanvas(onEdit?: () => void): CanvasApi {
     [object],
   );
 
+  const setAgentModel = useCallback(
+    (id: string, model: string) => {
+      const agent = object?.get(agentKey(id)) as LiveMapPathObject<Record<string, Value>> | undefined;
+      agent?.set('model', model).catch(report('set agent model'));
+    },
+    [object],
+  );
+
+  const setCanvasAgentModel = useCallback(
+    (model: string) => {
+      object?.set(CANVAS_AGENT_MODEL_KEY, model).catch(report('set canvas agent model'));
+    },
+    [object],
+  );
+
+  const stored = (value as Record<string, unknown> | undefined)?.[CANVAS_AGENT_MODEL_KEY];
+
   return {
     agents,
+    setAgentModel,
+    canvasAgentModel: typeof stored === 'string' ? stored : '',
+    setCanvasAgentModel,
     addAgent,
     moveAgent,
     removeAgent,

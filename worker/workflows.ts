@@ -121,6 +121,8 @@ export interface CanvasWorkflowInput {
   conversation?: StoredConversation;
   pending?: PromptInput[];
   agents?: AgentRecord[];
+  /** The model chosen for the canvas's own agent. Unset, the worker's default is used. */
+  model?: string;
 }
 
 export interface CanvasWorkflowState {
@@ -131,6 +133,7 @@ export interface CanvasWorkflowState {
   completedTurns: number;
   conversation: StoredConversation;
   agents: AgentRecord[];
+  model?: string;
 }
 
 export interface AgentWorkflowInput {
@@ -148,6 +151,8 @@ export interface AgentWorkflowInput {
   lastSeen?: CanvasSnapshot;
   /** The agent's job, restated as the state of the canvas it keeps. */
   goal?: StandingGoal;
+  /** The model chosen for the agent. Unset, the worker's default is used. */
+  model?: string;
 }
 
 export interface AgentWorkflowState {
@@ -160,6 +165,7 @@ export interface AgentWorkflowState {
   conversation: StoredConversation;
   /** The agent's standing goal, once it has worked one out from its job. */
   goal?: StandingGoal;
+  model?: string;
 }
 
 export interface AddAgentInput {
@@ -176,6 +182,8 @@ export const removeAgentSignal = defineSignal<[string]>('removeAgent');
  * agents, for their own. The canvas's workflow sends it on to every agent but the one that made the change.
  */
 export const canvasChangedSignal = defineSignal<[CanvasChangeNotice]>('canvasChanged');
+/** Sets the model the workflow's agent uses, from its next model call on. */
+export const setModelSignal = defineSignal<[string]>('setModel');
 export const stateQuery = defineQuery<CanvasWorkflowState | AgentWorkflowState>('state');
 /** The stored turns and the serial to rewind the chat channel to. The API serves it to browsers. */
 export const conversationQuery = defineQuery<StoredConversation>('conversation');
@@ -229,9 +237,13 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
   const agents: AgentRecord[] = [...(input.agents ?? [])];
   let activeTurnId: string | null = null;
   let completedTurns = 0;
+  let model = input.model;
 
   setHandler(promptSignal, (prompt) => {
     queue.push(prompt);
+  });
+  setHandler(setModelSignal, (modelId) => {
+    model = modelId;
   });
 
   setHandler(addAgentSignal, async ({ agent, job }) => {
@@ -255,6 +267,7 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
             channelName: record.channelName,
             canvasChannelName: input.channelName,
             pending: [job],
+            model: agent.model,
           },
         ],
         // The agent outlives this run: it keeps going when this workflow continues as new.
@@ -303,6 +316,7 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     completedTurns,
     conversation: snapshotConversation(conversation),
     agents: agents.map((agent) => ({ ...agent })),
+    model,
   }));
   setHandler(conversationQuery, () => snapshotConversation(conversation));
 
@@ -310,6 +324,7 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     chatChannelName: input.channelName,
     canvasChannelName: input.channelName,
     identity: { name: CANVAS_AGENT_NAME, embodied: false },
+    modelId: () => model,
   };
 
   for (;;) {
@@ -329,7 +344,7 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
       // An agent that is being added or removed must be settled before this run ends.
       await condition(allHandlersFinished);
-      await continueAsNew<typeof canvasWorkflow>({ ...input, conversation, pending: queue, agents });
+      await continueAsNew<typeof canvasWorkflow>({ ...input, conversation, pending: queue, agents, model });
     }
   }
 }
@@ -345,11 +360,15 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
   let completedTurns = 0;
   let lastSeen = input.lastSeen;
   let goal = input.goal;
+  let model = input.model;
   /** Changes the agent has been told about and has not looked at yet, merged into one. */
   const noticed: { change: { by: string[]; hops: number } | null } = { change: null };
 
   setHandler(promptSignal, (prompt) => {
     queue.push(prompt);
+  });
+  setHandler(setModelSignal, (modelId) => {
+    model = modelId;
   });
   setHandler(canvasChangedSignal, (notice) => {
     const pending = noticed.change;
@@ -367,6 +386,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     completedTurns,
     conversation: snapshotConversation(conversation),
     goal,
+    model,
   }));
   setHandler(conversationQuery, () => snapshotConversation(conversation));
 
@@ -375,6 +395,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     canvasChannelName: input.canvasChannelName,
     identity: { name: input.name, embodied: true },
     actorKey: agentKey(input.agentId),
+    modelId: () => model,
   };
 
   /** Tells the canvas's workflow, and through it the other agents, that this agent changed the canvas. */
@@ -401,7 +422,8 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     const job = conversation.turns[0]?.prompt;
     if (!job) return;
     try {
-      goal = parseGoal(await askModel(buildGoalPrompt({ name: input.name, job, laterRequests: laterRequests() })), job);
+      const question = buildGoalPrompt({ name: input.name, job, laterRequests: laterRequests() });
+      goal = parseGoal(await askModel({ ...question, modelId: model }), job);
     } catch (error) {
       if (isCancellation(error)) throw error;
       log.warn('Could not work out a standing goal', { error: describeError(error) });
@@ -458,7 +480,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     let act = true;
     try {
       const question = buildReactionDecisionPrompt({ name: input.name, goal: standing.goal, changes, canvas });
-      act = parseReactionDecision(await askModel(question)).act;
+      act = parseReactionDecision(await askModel({ ...question, modelId: model })).act;
     } catch (error) {
       if (isCancellation(error)) throw error;
       log.warn('Could not decide whether to react to a change', { error: describeError(error) });
@@ -498,7 +520,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     }
 
     if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
-      await continueAsNew<typeof agentWorkflow>({ ...input, conversation, pending: queue, lastSeen, goal });
+      await continueAsNew<typeof agentWorkflow>({ ...input, conversation, pending: queue, lastSeen, goal, model });
     }
   }
 }
@@ -512,6 +534,8 @@ interface TurnContext {
   identity: AgentIdentity;
   /** The key of the agent's sprite on the canvas's channel object. The canvas's own agent has none. */
   actorKey?: string;
+  /** The model chosen for the agent, read at each model call, so a change takes effect mid-turn. */
+  modelId(): string | undefined;
 }
 
 interface TurnResult {
@@ -578,6 +602,7 @@ async function runTurn(context: TurnContext, prompt: PromptInput, conversation: 
         system,
         messages,
         allowTools: step < MAX_STEPS - 1,
+        modelId: context.modelId(),
       });
       messages.push(...result.responseMessages);
       turn.replies[step] = result.text.trim();

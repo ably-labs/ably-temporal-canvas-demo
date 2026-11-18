@@ -15,6 +15,8 @@ export default defineConfig(({ mode }) => {
       __CHANNEL_TEMPLATE__: JSON.stringify(process.env.CHANNEL_NAMESPACE ?? ''),
       // The canvas to open when the URL has no `?canvas=` parameter.
       __DEFAULT_CANVAS__: JSON.stringify(process.env.CANVAS_NAME ?? ''),
+      // The model an agent uses until someone picks another, shown as selected in the pickers.
+      __DEFAULT_MODEL__: JSON.stringify(process.env.AGENT_MODEL ?? ''),
     },
     ssr: {
       // Loaded from node_modules by the dev API middleware, not bundled.

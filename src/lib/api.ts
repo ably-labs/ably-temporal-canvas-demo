@@ -4,6 +4,7 @@ import type {
   NewAgent,
   PromptInput,
   PromptRequestBody,
+  SetModelBody,
   StoredConversation,
 } from '../../shared/protocol';
 
@@ -38,6 +39,12 @@ export async function addAgent(canvasId: string, agent: NewAgent, job: PromptInp
 export async function reportCanvasChange(canvasId: string, by: string): Promise<void> {
   const body: CanvasChangedBody = { canvasId, by };
   await post('/api/changes', body).catch((error) => console.warn('[canvas] could not report the change', error));
+}
+
+/** Sets the model an agent uses: the agent on the canvas with `agentId`, or the canvas's own agent. */
+export async function setModel(canvasId: string, model: string, agentId?: string): Promise<void> {
+  const body: SetModelBody = { canvasId, model, ...(agentId ? { agentId } : {}) };
+  await post('/api/model', body);
 }
 
 export async function removeAgent(canvasId: string, agentId: string): Promise<void> {

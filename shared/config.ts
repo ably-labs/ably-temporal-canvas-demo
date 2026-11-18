@@ -7,7 +7,6 @@ export const TASK_QUEUE = 'canvas-agent';
 export const CANVAS_WORKFLOW_TYPE = 'canvasWorkflow';
 export const AGENT_WORKFLOW_TYPE = 'agentWorkflow';
 export const DEFAULT_CHANNEL_TEMPLATE = 'ai:{workflowId}';
-export const DEFAULT_MODEL = 'anthropic/claude-sonnet-4.5';
 
 /** The canvas's own agent. It has no sprite: people talk to it in the panel beside the canvas. */
 export const CANVAS_AGENT_NAME = 'Canvas Agent';

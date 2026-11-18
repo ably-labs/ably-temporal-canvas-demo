@@ -24,7 +24,11 @@ export interface ActivityDeps {
   /** Shared realtime connections. Every activity publishes its stream through a handle. */
   pool: RealtimeChannelPool;
   objectIds: ObjectIdGenerator;
-  model: LanguageModel;
+  /**
+   * The model to call for an agent. It is given the model chosen for the agent, if any, and falls
+   * back to the worker's default. A test returns a mock whatever is asked for.
+   */
+  resolveModel(modelId?: string): LanguageModel;
 }
 
 export interface StreamStepInput {
@@ -35,6 +39,8 @@ export interface StreamStepInput {
   messages: ModelMessage[];
   /** False on the last allowed step, so the model has to finish with text. */
   allowTools: boolean;
+  /** The model chosen for this agent. Unset, the worker's default is used. */
+  modelId?: string;
 }
 
 export interface StepToolCall {
@@ -60,7 +66,7 @@ export function stepMessageId(turnId: string, step: number): string {
 
 export type CanvasActivities = ReturnType<typeof createActivities>;
 
-export function createActivities({ pool, objectIds, model }: ActivityDeps) {
+export function createActivities({ pool, objectIds, resolveModel }: ActivityDeps) {
   return {
     /** Starts a turn: the user's prompt goes on the agent's chat channel, so everyone sees who asked for what. */
     async beginTurn({ channelName, prompt }: { channelName: string; prompt: PromptInput }): Promise<{ serial?: string }> {
@@ -107,7 +113,7 @@ export function createActivities({ pool, objectIds, model }: ActivityDeps) {
         if (attempt > 1) await adaptor.send({ type: 'abort' }, { headers: { ...headers } });
 
         const result = streamText({
-          model,
+          model: resolveModel(input.modelId),
           system: input.system,
           messages: input.messages,
           tools: canvasTools,
@@ -154,11 +160,11 @@ export function createActivities({ pool, objectIds, model }: ActivityDeps) {
      * Asks the model one question and returns its whole answer. Nothing goes to a channel: an agent
      * uses it to decide whether a change to the canvas is its business, before it takes a turn.
      */
-    async askModel({ system, prompt }: { system: string; prompt: string }): Promise<string> {
+    async askModel({ system, prompt, modelId }: { system: string; prompt: string; modelId?: string }): Promise<string> {
       const context = Context.current();
       const heartbeat = setInterval(() => context.heartbeat(), 1000);
       try {
-        const result = streamText({ model, system, prompt, abortSignal: context.cancellationSignal });
+        const result = streamText({ model: resolveModel(modelId), system, prompt, abortSignal: context.cancellationSignal });
         return await result.text;
       } catch (error) {
         if (context.cancellationSignal.aborted) throw context.cancellationSignal.reason;

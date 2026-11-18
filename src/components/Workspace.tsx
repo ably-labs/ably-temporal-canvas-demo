@@ -6,12 +6,13 @@ import type { PromptInput, PromptTarget, StoredConversation } from '../../shared
 import { useAgentFeed } from '../hooks/useAgentFeed';
 import { useCanvas } from '../hooks/useCanvas';
 import { newAgentId, suggestAgentColor } from '../lib/agents';
-import { addAgent, removeAgent, reportCanvasChange, sendPrompt } from '../lib/api';
+import { addAgent, removeAgent, reportCanvasChange, sendPrompt, setModel } from '../lib/api';
 import type { Identity } from '../lib/identity';
 import { AgentChat } from './AgentChat';
 import { AgentPanel } from './AgentPanel';
 import { AvatarStack, RobotIcon, SparkleIcon } from './AvatarStack';
 import { Canvas } from './Canvas';
+import { ModelPicker } from './ModelPicker';
 
 /** How long after a person's last edit the canvas's agents are told about it. */
 const EDIT_REPORT_DELAY_MS = 1200;
@@ -88,7 +89,7 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
 
   /** Puts an agent on the canvas: its sprite at once, in LiveObjects, and then its workflow. */
   const createAgent = useCallback(
-    async (placed: { name: string; x: number; y: number }, jobText: string) => {
+    async (placed: { name: string; x: number; y: number; model: string }, jobText: string) => {
       const agent: AgentActor = {
         id: newAgentId(),
         ...placed,
@@ -103,7 +104,8 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
       setFirstPrompts((previous) => ({ ...previous, [agent.id]: job }));
       setActiveAgentId(agent.id);
       try {
-        await addAgent(canvasId, { id: agent.id, name: agent.name, x: agent.x, y: agent.y, color: agent.color }, job);
+        const { id, name, x, y, color, model } = agent;
+        await addAgent(canvasId, { id, name, x, y, color, model }, job);
       } catch (error) {
         canvas.removeAgent(agent.id);
         setActiveAgentId(null);
@@ -121,6 +123,23 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
       await removeAgent(canvasId, agent.id);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'The agent could not be removed');
+    }
+  };
+
+  /**
+   * Changes the model an agent uses. The choice is written to LiveObjects, so everyone sees it,
+   * and sent to the agent's workflow, which uses it from its next model call on.
+   */
+  const chooseModel = async (model: string, agent?: AgentActor) => {
+    const previous = agent ? agent.model : canvas.canvasAgentModel;
+    const record = (value: string) => (agent ? canvas.setAgentModel(agent.id, value) : canvas.setCanvasAgentModel(value));
+    record(model);
+    try {
+      await setModel(canvasId, model, agent?.id);
+    } catch (error) {
+      // The workflow did not get the change, so do not show it as made.
+      record(previous);
+      setNotice(error instanceof Error ? error.message : 'The model could not be changed');
     }
   };
 
@@ -210,6 +229,13 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
                   Remove
                 </button>
               </div>
+              <div className="border-b border-slate-200 px-4 py-2">
+                <ModelPicker
+                  value={activeAgent.model}
+                  onChange={(model) => chooseModel(model, activeAgent)}
+                  label={`Model for ${activeAgent.name}`}
+                />
+              </div>
               {activeAgent.goal && (
                 // What the agent keeps true as the canvas changes, in its own words.
                 <p className="flex items-start gap-1.5 border-b border-violet-100 bg-violet-50 px-4 py-2 text-xs text-violet-900" data-testid="agent-goal">
@@ -243,6 +269,13 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
                 <p className="text-xs text-slate-500" data-testid="agent-status">
                   {canvasAgentBusy ? 'Working…' : 'Idle'}
                 </p>
+              </div>
+              <div className="border-b border-slate-200 px-4 py-2">
+                <ModelPicker
+                  value={canvas.canvasAgentModel}
+                  onChange={(model) => chooseModel(model)}
+                  label={`Model for ${CANVAS_AGENT_NAME}`}
+                />
               </div>
               <AgentPanel
                 turns={canvasFeed.turns}

@@ -70,7 +70,12 @@ export interface AgentActor {
   statusText: string;
   /** The standing goal the agent keeps true as the canvas changes. Empty when it is not watching. */
   goal: string;
+  /** The id of the model the agent uses. Empty for the default. */
+  model: string;
 }
+
+/** The key on the channel object that holds the model chosen for the canvas's own agent. */
+export const CANVAS_AGENT_MODEL_KEY = 'canvasAgentModel';
 
 export interface CanvasSnapshot {
   background: string;
@@ -223,6 +228,7 @@ export function parseAgents(root: unknown): AgentActor[] {
       status: AGENT_STATUSES.includes(actor.status as AgentStatus) ? (actor.status as AgentStatus) : 'idle',
       statusText: typeof actor.statusText === 'string' ? actor.statusText : '',
       goal: typeof actor.goal === 'string' ? actor.goal : '',
+      model: typeof actor.model === 'string' ? actor.model : '',
     });
   }
   return agents.sort((a, b) => a.id.localeCompare(b.id));
