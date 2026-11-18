@@ -27,10 +27,10 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
   is working on, with its status underneath ("Thinking", "Recolouring the rectangle"). Click a sprite
   to open its chat in the panel, or drag it to move it. Several agents work at the same time. The
   Remove button in an agent's chat takes it off the canvas.
-- **The Canvas Agent sets up games.** Its chat has buttons that send a ready-made request: noughts
-  and crosses, draughts, chess, hangman, a sliding puzzle and a maze. Each asks for a board with every
-  piece as its own shape, so people and agents can move the pieces. The requests are in
-  `shared/starters.ts`.
+- **The Canvas Agent sets the canvas up.** Its chat has buttons that send a ready-made request:
+  noughts and crosses, draughts, chess, hangman, an art gallery of empty frames with labels to write on, the Towers of
+  Hanoi, and shapes to sort by colour. Each asks for every part as its own shape, so people and agents
+  can move the parts. A button only sends its request, which is in `shared/starters.ts`.
 - **The form that adds an agent suggests agents for the canvas as it is.** On a noughts and crosses
   board it offers, for example, an opponent that plays O, a referee and a coach. On an empty canvas it
   offers things to start. If no suggestion arrives, it offers three fixed jobs.

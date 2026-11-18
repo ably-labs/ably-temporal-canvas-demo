@@ -106,7 +106,7 @@ export function AgentPanel({ turns, emptyHint, placeholder, selectedCount, start
       <form onSubmit={submit} className="border-t border-slate-200 p-3">
         {starters && starters.length > 0 && (
           <div className="mb-2" data-testid="starters">
-            <p className="mb-1 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">Set up a game</p>
+            <p className="mb-1 text-[11px] font-semibold tracking-wide text-slate-500 uppercase">Set up the canvas</p>
             <div className="flex flex-wrap gap-1.5">
               {starters.map((starter) => (
                 <button

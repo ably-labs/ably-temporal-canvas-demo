@@ -10,14 +10,15 @@ import {
 } from '../../shared/suggestions.js';
 
 describe('starters', () => {
-  it('offers the games and puzzles, each under its own id', () => {
+  it('offers the setups, each under its own id', () => {
     expect(STARTERS.map((starter) => starter.id)).toEqual([
       'noughts-and-crosses',
       'draughts',
       'chess',
       'hangman',
-      'sliding-puzzle',
-      'maze',
+      'art-gallery',
+      'towers-of-hanoi',
+      'sort-by-colour',
     ]);
   });
 
