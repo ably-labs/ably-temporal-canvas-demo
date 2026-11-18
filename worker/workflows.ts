@@ -701,7 +701,12 @@ async function runTurn(
       persistedUpTo(result.serial);
 
       const pending = unansweredToolCalls(result.toolCalls, result.responseMessages);
-      if (pending.length === 0) break;
+      if (pending.length === 0) {
+        if (result.toolCalls.length === 0) break;
+        // Every call was refused before it got here, because its input did not fit the tool. The
+        // refusals are in the conversation already, so the model can put its calls right.
+        continue;
+      }
 
       const toolResults: Extract<ModelMessage, { role: 'tool' }>['content'] = [];
       let applied = 0;

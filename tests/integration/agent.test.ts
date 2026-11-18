@@ -308,6 +308,24 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     }
   });
 
+  it.skipIf(liveModel)('lets the model correct a tool call that was refused for not fitting the tool', async () => {
+    const { model, calls } = scriptedModel([
+      // "red" is not a hex colour, so the call is refused before the workflow sees it.
+      { text: 'Making it red. ', toolCalls: [{ toolName: 'update_shape', input: { id: seedShape.id, color: 'red' } }] },
+      { text: 'With a hex colour this time. ', toolCalls: [{ toolName: 'update_shape', input: { id: seedShape.id, color: RED } }] },
+      { text: 'The rectangle is red.' },
+    ]);
+    const { observed, stored, canvas } = await runPrompt(model, 'Make this red');
+
+    // The turn went on after the refusal, and the corrected call was applied.
+    expect(calls()).toHaveLength(3);
+    expect(canvas.shapes.find((shape) => shape.id === seedShape.id)?.color).toBe(RED);
+    expect(observed.turns.at(-1)?.status).toBe('completed');
+    expect(stored.turns[0].actions.map((action) => action.ok)).toEqual([true]);
+    // The model was shown the refusal before it tried again.
+    expect(JSON.stringify(calls()[1].prompt)).toContain('Invalid input for tool update_shape');
+  });
+
   it.skipIf(liveModel)('lets a client that opens mid-turn catch up from the stored serial', async () => {
     const finalReply = 'I recoloured the rectangle and then added a circle beside it, as you asked, and everything is in place now.';
     const { model } = scriptedModel(
