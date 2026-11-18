@@ -15,7 +15,6 @@ interface Props {
 function targetLabel(turn: Turn): string {
   const { target } = turn;
   if (target?.type === 'shapes') return target.shapeIds.length === 1 ? 'about a shape' : `about ${target.shapeIds.length} shapes`;
-  if (target?.type === 'shape') return 'about a shape';
   if (target?.type === 'point') return 'at a point';
   return 'about the canvas';
 }

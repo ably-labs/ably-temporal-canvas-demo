@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildGoalPrompt,
   buildReactionDecisionPrompt,
+  buildSurveyPrompt,
+  buildSystemPrompt,
   buildUserPrompt,
   parseGoal,
   parseReactionDecision,
@@ -141,11 +143,6 @@ describe('checking the canvas against the goal', () => {
     expect(parseReactionDecision('DECISION: IGNORE\nWait, the circle is out of place.\nDECISION: ACT')).toMatchObject({ act: true });
   });
 
-  it('still reads a one-line answer', () => {
-    expect(parseReactionDecision('ACT: a blue triangle appeared')).toEqual({ act: true, reason: 'a blue triangle appeared' });
-    expect(parseReactionDecision('IGNORE: it is a red square')).toEqual({ act: false, reason: 'it is a red square' });
-  });
-
   it('acts when the answer has no clear decision, since the turn can still find nothing to do', () => {
     expect(parseReactionDecision('I am not sure what to make of this.')).toMatchObject({ act: true });
     expect(parseReactionDecision('')).toMatchObject({ act: true });
@@ -170,5 +167,64 @@ describe('checking the canvas against the goal', () => {
     expect(request).toContain('Make the whole canvas meet your goal again');
     expect(request).toContain('"id":"a1"');
     expect(request).not.toContain('asks about the whole canvas');
+  });
+});
+
+describe('looking before acting', () => {
+  const board = parseCanvas({
+    shape_l1: { kind: 'line', x: 500, y: 200, width: 1, height: 450, color: '#0f172a', z: 1 },
+    shape_l2: { kind: 'line', x: 350, y: 350, width: 450, height: 1, color: '#0f172a', z: 2 },
+  });
+  const user = { clientId: 'user-abc123', name: 'Tess' };
+
+  it('asks a new agent what the shapes form, and what its job needs that is already there', () => {
+    const { system, prompt } = buildSurveyPrompt({ name: 'Pixel', job: 'Play tic-tac-toe with me.', canvas: board });
+    expect(system).toContain('You are Pixel');
+    expect(system).toContain('Lines that cross make a grid or a board');
+    expect(system).toContain('not made again');
+    expect(system).toContain('do not start on the job');
+    expect(prompt).toContain('Your job: Play tic-tac-toe with me.');
+    expect(prompt).toContain('"kind":"line"');
+  });
+
+  it('gives the agent its reading of the canvas back with its job', () => {
+    const request = buildUserPrompt(
+      { id: 'p', text: 'Play tic-tac-toe with me.', target: { type: 'point', x: 120, y: 120 }, user, reading: 'A 3 by 3 board is at x=350 to 800.' },
+      board,
+    );
+    expect(request).toContain('What you made of the canvas when you looked at it');
+    expect(request).toContain('A 3 by 3 board is at x=350 to 800.');
+    expect(request).toContain('do not make again anything it already has');
+    // The reading comes before the job, so the agent has it in mind when it reads the job.
+    expect(request.indexOf('A 3 by 3 board')).toBeLessThan(request.indexOf('Play tic-tac-toe with me.'));
+  });
+
+  it('says where a new agent was put without making that the place to work', () => {
+    const request = buildUserPrompt({ id: 'p', text: 'Play tic-tac-toe with me.', target: { type: 'point', x: 120, y: 120 }, user }, board);
+    expect(request).toContain('Tess has just added you to the canvas, and put you at x=120, y=120.');
+    expect(request).toContain('It does not say where to work');
+    expect(request).toContain('Tess gave you this job:');
+    expect(request).not.toContain('What you made of the canvas');
+  });
+
+  it('gives an agent acting on a change what it found when it checked', () => {
+    const request = buildUserPrompt(
+      {
+        id: 'p',
+        text: 'Noticed a change',
+        target: { type: 'canvas' },
+        user: CANVAS_OBSERVER,
+        trigger: 'change',
+        changes: ['A thing was added.'],
+        goal: 'Every shape is in a row.',
+        reading: 'The new shape is above the row.',
+      },
+      board,
+    );
+    expect(request).toContain('The new shape is above the row.');
+  });
+
+  it('tells every agent on the canvas to look before it acts', () => {
+    expect(buildSystemPrompt([], { name: 'Pixel', embodied: true })).toContain('Look before you act');
   });
 });

@@ -42,6 +42,7 @@ export function buildSystemPrompt(collaborators: string[], identity: AgentIdenti
     ? [
         `You are ${identity.name}, an agent that lives on a shared drawing canvas as a small character. Several people, and other agents, edit the canvas at the same time.`,
         'The first message of this conversation is the job you were given when you were added to the canvas. Do it, and keep to it when later messages ask for more.',
+        'Look before you act. The canvas is rarely empty, and what is on it may already be part of what your job needs: a board to play on, a drawing to add to, a row to extend. Work out what the shapes form together, use what is there, and never make again something the canvas already has.',
         'Your job is a standing goal for the canvas, and you are told when the canvas changes. When a change leaves the canvas short of that goal, put it right without being asked. When it does not, leave the canvas alone.',
       ]
     : [`You are ${identity.name}, a collaborator on a shared drawing canvas that several people edit at the same time.`];
@@ -82,6 +83,7 @@ export function buildUserPrompt(prompt: PromptInput, canvas: CanvasSnapshot): st
       'The canvas right now, with those changes already in it, before you make any change of your own:',
       describeCanvas(canvas),
       '',
+      ...readingLines(prompt.reading),
       'Make the whole canvas meet your goal again. That can mean changing shapes you dealt with before, for example moving them to make room for a new one, and not only the shapes that changed.',
       'Change only what the goal covers, and leave everything else as it is.',
       'If on a closer look the canvas already meets the goal, say so in one short sentence and call no tools.',
@@ -91,7 +93,7 @@ export function buildUserPrompt(prompt: PromptInput, canvas: CanvasSnapshot): st
   }
 
   const { target, user } = prompt;
-  const selected = target.type === 'shapes' ? target.shapeIds : target.type === 'shape' ? [target.shapeId] : [];
+  const selected = target.type === 'shapes' ? target.shapeIds : [];
   let context: string;
   if (selected.length > 0) {
     const found = selected.flatMap((id) => canvas.shapes.filter((shape) => shape.id === id));
@@ -107,11 +109,56 @@ export function buildUserPrompt(prompt: PromptInput, canvas: CanvasSnapshot): st
       context = `${user.name} selected ${found.length} shapes, with ids ${list}${gone}. The request is about all of them. ${user.name} asks:`;
     }
   } else if (target.type === 'point') {
-    context = `${user.name} points at x=${target.x}, y=${target.y} on the canvas and asks:`;
+    // The job of an agent that has just been put on the canvas. Where it was put is not where to work.
+    context = [
+      `${user.name} has just added you to the canvas, and put you at x=${target.x}, y=${target.y}.`,
+      'Where you stand is only where you were put. It does not say where to work: work where the things your job is about are.',
+      `${user.name} gave you this job:`,
+    ].join(' ');
   } else {
     context = `${user.name} asks about the whole canvas:`;
   }
-  return ['The canvas right now, before you make any change:', describeCanvas(canvas), '', context, prompt.text].join('\n');
+  return [
+    'The canvas right now, before you make any change:',
+    describeCanvas(canvas),
+    '',
+    ...readingLines(prompt.reading),
+    context,
+    prompt.text,
+  ].join('\n');
+}
+
+/** The agent's own reading of the canvas, given back to it with the request it is about to act on. */
+function readingLines(reading: string | undefined): string[] {
+  if (!reading?.trim()) return [];
+  return [
+    'What you made of the canvas when you looked at it, a moment ago:',
+    reading.trim(),
+    'Act on that. Use what is already on the canvas, and do not make again anything it already has.',
+    '',
+  ];
+}
+
+/**
+ * Asks an agent to study the canvas before it starts on its job.
+ *
+ * The canvas is given to the model as a list of shapes with coordinates. Asked to act on a job
+ * straight away, the model tends to start from the job ("play tic-tac-toe: I need a board") and
+ * not from the list, where four crossing lines are easy to pass over. Asked first what the shapes
+ * form, it sees the board. Its answer goes back to it with the job.
+ */
+export function buildSurveyPrompt(input: { name: string; job: string; canvas: CanvasSnapshot }): { system: string; prompt: string } {
+  const system = [
+    `You are ${input.name}, an agent that has just been added to a shared drawing canvas and given a job. Before you do anything, study the canvas as it is.`,
+    'You are given the shapes as a list with coordinates. Work out what a person looking at the canvas would see:',
+    '- What the shapes form together. Lines that cross make a grid or a board: say how many rows and columns, and give the bounds of each cell. Shapes that overlap or touch make a drawing: say what of. Shapes in a line make a row. Text near a shape labels it.',
+    '- Which of the things your job needs are already on the canvas, and where. These are to be used as they are, not made again.',
+    '- What your job needs that is not there yet.',
+    '- What the right first move is. It may be to do nothing yet: for example, to wait for the other player to move.',
+    'Answer in plain sentences, at most 120 words, with the coordinates you will need. Do not call tools, and do not start on the job.',
+  ].join('\n');
+  const prompt = [`Your job: ${input.job}`, '', 'The canvas right now:', describeCanvas(input.canvas)].join('\n');
+  return { system, prompt };
 }
 
 /**
@@ -235,9 +282,5 @@ export function parseReactionDecision(answer: string): { act: boolean; reason: s
   const reason = answer.trim().replace(/\s*DECISION:.*$/is, '').replace(/\s+/g, ' ').slice(0, 300);
   const decisions = [...answer.matchAll(/DECISION:\W*(ACT|IGNORE)\b/gi)];
   const last = decisions.at(-1);
-  if (last) return { act: last[1].toUpperCase() === REACT, reason };
-  // An older, one-line form of the answer: "ACT: reason" or "IGNORE: reason".
-  const line = /^\W*(ACT|IGNORE)\b\W*(.*)$/i.exec(answer.trim().split('\n')[0] ?? '');
-  if (line) return { act: line[1].toUpperCase() === REACT, reason: line[2].trim().slice(0, 300) };
-  return { act: true, reason };
+  return { act: last ? last[1].toUpperCase() === REACT : true, reason };
 }

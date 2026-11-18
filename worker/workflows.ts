@@ -41,7 +41,6 @@ import {
   isCancellation,
   log,
   ParentClosePolicy,
-  patched,
   proxyActivities,
   setHandler,
   sleep,
@@ -68,6 +67,7 @@ import {
   buildCanvasUpdate,
   buildGoalPrompt,
   buildReactionDecisionPrompt,
+  buildSurveyPrompt,
   buildSystemPrompt,
   buildUserPrompt,
   describeShapeForModel,
@@ -196,9 +196,6 @@ const TURNS_BEFORE_CONTINUE_AS_NEW = 40;
 const SETTLE_MS = 1500;
 /** How many agent reactions one edit can set off in a row, before agents stop reacting to each other. */
 const MAX_REACTION_HOPS = 3;
-/** Guards the commands this feature added, so workflows started before it still replay. */
-const REACTIONS_PATCH = 'agents-react-to-canvas-changes';
-const GOAL_PATCH = 'agents-keep-a-standing-goal';
 /** How long an agent takes to walk to what it is about to change, so people see it arrive first. */
 const WALK_MS = 300;
 
@@ -339,7 +336,7 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     completedTurns += 1;
     conversation.turns = trimTurns(conversation.turns);
     // The canvas's own agent changed the canvas: its agents may have something to do about that.
-    if (patched(REACTIONS_PATCH) && result.plans.length > 0) await tellAgents({ by: CANVAS_AGENT_NAME, hops: 0 });
+    if (result.plans.length > 0) await tellAgents({ by: CANVAS_AGENT_NAME, hops: 0 });
 
     if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
       // An agent that is being added or removed must be settled before this run ends.
@@ -440,37 +437,33 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
    */
   const takeTurn = async (prompt: PromptInput, baseline: CanvasSnapshot | undefined, hops: number) => {
     activeTurnId = prompt.id;
-    const result = await runTurn(context, prompt, conversation);
+    // The first message is the agent's job. It studies the canvas before it starts on it.
+    const isJob = conversation.turns.length === 0 && !prompt.trigger;
+    const result = await runTurn(context, prompt, conversation, { studyCanvasFirst: isJob });
     activeTurnId = null;
     completedTurns += 1;
     conversation.turns = trimTurns(conversation.turns);
-    if (!patched(REACTIONS_PATCH)) return;
     const before = baseline ?? result.canvasAtStart;
     if (before) lastSeen = result.plans.reduce(applyPlan, before);
     // A message can set the agent's job or change it, so its goal is worked out again.
-    if (!prompt.trigger && patched(GOAL_PATCH)) await workOutGoal();
+    if (!prompt.trigger) await workOutGoal();
     if (result.plans.length > 0) await tellOthers(hops);
   };
 
   /** Looks at what changed, asks the model whether the canvas still meets the agent's goal, and acts if it does not. */
   const reactTo = async (change: { by: string[]; hops: number }) => {
     const canvas = parseCanvas(await ably.channels.get(input.canvasChannelName).object.get());
-    const changes = lastSeen
-      ? describeChanges(lastSeen, canvas)
-      : ['You have no record of how the canvas was before. Check the whole canvas against your job.'];
-    const job = conversation.turns[0]?.prompt;
-    // Nothing changed that the agent has not accounted for, it has no job to judge by, or this is
-    // the end of a chain of agents reacting to each other.
-    if (changes.length === 0 || !job || change.hops >= MAX_REACTION_HOPS) {
+    const standing = goal;
+    // The agent is not keeping watch: its job was done once and for all, or its first turn never
+    // got as far as reading the canvas. It does not look at changes, and no model is asked.
+    if (!lastSeen || !standing?.watch) {
       lastSeen = canvas;
       return;
     }
-
-    // An agent from before agents kept goals works one out the first time it needs it.
-    if (!goal && patched(GOAL_PATCH)) await workOutGoal();
-    const standing: StandingGoal = goal ?? { watch: true, goal: job };
-    if (!standing.watch) {
-      // Its job was done once and for all. It does not look at changes, and no model is asked.
+    const changes = describeChanges(lastSeen, canvas);
+    // Nothing changed that the agent has not accounted for, or this is the end of a chain of
+    // agents reacting to each other.
+    if (changes.length === 0 || change.hops >= MAX_REACTION_HOPS) {
       lastSeen = canvas;
       return;
     }
@@ -478,9 +471,13 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     await updateActor(context, { status: 'thinking', statusText: 'Looking at what changed' });
     // If the question cannot be asked, act: the turn itself can still find nothing to do.
     let act = true;
+    // What the agent found when it checked the canvas goes with it into the turn.
+    let reading: string | undefined;
     try {
       const question = buildReactionDecisionPrompt({ name: input.name, goal: standing.goal, changes, canvas });
-      act = parseReactionDecision(await askModel({ ...question, modelId: model })).act;
+      const decision = parseReactionDecision(await askModel({ ...question, modelId: model }));
+      act = decision.act;
+      reading = decision.reason || undefined;
     } catch (error) {
       if (isCancellation(error)) throw error;
       log.warn('Could not decide whether to react to a change', { error: describeError(error) });
@@ -500,6 +497,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
       trigger: 'change',
       changes,
       goal: standing.goal,
+      ...(reading ? { reading } : {}),
     };
     await takeTurn(prompt, canvas, change.hops + 1);
   };
@@ -554,7 +552,12 @@ interface TurnResult {
  * ahead of the serial for a moment, and a rewind can deliver the message at the serial itself
  * again. Either way a client receives a message it already has, and ignores it.
  */
-async function runTurn(context: TurnContext, prompt: PromptInput, conversation: StoredConversation): Promise<TurnResult> {
+async function runTurn(
+  context: TurnContext,
+  prompt: PromptInput,
+  conversation: StoredConversation,
+  options: { studyCanvasFirst?: boolean } = {},
+): Promise<TurnResult> {
   const { chatChannelName, canvasChannelName } = context;
   const turnId = prompt.id;
   const canvasChannel = ably.channels.get(canvasChannelName);
@@ -588,9 +591,26 @@ async function runTurn(context: TurnContext, prompt: PromptInput, conversation: 
     // The system prompt holds instructions only. The canvas goes into the conversation, where each
     // snapshot has a place in time: before the agent's changes here, and after them further down.
     const system = buildSystemPrompt(collaborators, context.identity);
+
+    // An agent that has just been given its job looks at the canvas before it acts: it is asked
+    // what the shapes form and what the job needs that is already there, and its answer goes with
+    // the job. Without this it starts from the job, and makes things the canvas already has.
+    let reading = prompt.reading;
+    if (options.studyCanvasFirst) {
+      await updateActor(context, { status: 'thinking', statusText: 'Studying the canvas' });
+      try {
+        const question = buildSurveyPrompt({ name: context.identity.name, job: prompt.text, canvas });
+        reading = await askModel({ ...question, modelId: context.modelId() });
+      } catch (error) {
+        if (isCancellation(error)) throw error;
+        // The agent can still do its job from the list of shapes alone.
+        log.warn('Could not study the canvas before starting', { error: describeError(error) });
+      }
+    }
+
     const messages: ModelMessage[] = [
       ...historyMessages(earlier),
-      { role: 'user', content: buildUserPrompt(prompt, canvas) },
+      { role: 'user', content: buildUserPrompt({ ...prompt, reading }, canvas) },
     ];
 
     for (; step < MAX_STEPS; step++) {

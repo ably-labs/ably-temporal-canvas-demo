@@ -9,8 +9,6 @@ import { isAgentModel } from './models.js';
 export type PromptTarget =
   /** One or more selected shapes. */
   | { type: 'shapes'; shapeIds: string[] }
-  /** One shape. Kept so conversations stored before multi-select still read. */
-  | { type: 'shape'; shapeId: string }
   | { type: 'point'; x: number; y: number }
   | { type: 'canvas' };
 
@@ -34,6 +32,11 @@ export interface PromptInput {
   changes?: string[];
   /** With `trigger: 'change'`: the standing goal the canvas no longer meets. */
   goal?: string;
+  /**
+   * Set by an agent's workflow: what the agent made of the canvas when it looked, before acting.
+   * It is given back to the agent with the request, so that it acts on what is there.
+   */
+  reading?: string;
 }
 
 /** The name a turn carries when it was started by a change to the canvas, not by a person. */
@@ -165,8 +168,6 @@ export function validatePrompt(value: unknown): PromptInput {
   if (target?.type === 'shapes' && Array.isArray(target.shapeIds)) {
     const shapeIds = [...new Set(target.shapeIds.filter((id): id is string => typeof id === 'string' && id.length <= 24))];
     cleanTarget = shapeIds.length > 0 ? { type: 'shapes', shapeIds: shapeIds.slice(0, MAX_TARGET_SHAPES) } : { type: 'canvas' };
-  } else if (target?.type === 'shape' && typeof target.shapeId === 'string') {
-    cleanTarget = { type: 'shapes', shapeIds: [target.shapeId] };
   } else if (target?.type === 'point' && Number.isFinite(target.x) && Number.isFinite(target.y)) {
     cleanTarget = { type: 'point', x: Math.round(target.x), y: Math.round(target.y) };
   } else {

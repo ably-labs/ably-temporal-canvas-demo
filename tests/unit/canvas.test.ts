@@ -253,11 +253,6 @@ describe('validatePrompt', () => {
       text: 'make it red',
       target: { type: 'point', x: 11, y: 20 },
     });
-    // One shape, as older clients sent it, becomes a selection of one.
-    expect(validatePrompt({ ...base, target: { type: 'shape', shapeId: 'a1', extra: true } }).target).toEqual({
-      type: 'shapes',
-      shapeIds: ['a1'],
-    });
     expect(validatePrompt({ ...base, target: { type: 'shapes', shapeIds: ['a1', 'b2', 'a1', 7] } }).target).toEqual({
       type: 'shapes',
       shapeIds: ['a1', 'b2'],
@@ -300,7 +295,6 @@ describe('agent prompts', () => {
 
   it('says what the user selected or pointed at', () => {
     expect(ask({ type: 'shapes', shapeIds: ['a1'] })).toContain('selected the shape with id "a1" (a #ef4444 ellipse)');
-    expect(ask({ type: 'shape', shapeId: 'a1' })).toContain('id "a1" (a #ef4444 ellipse)');
     expect(ask({ type: 'shapes', shapeIds: ['gone'] })).toContain('since been deleted');
     expect(ask({ type: 'point', x: 40, y: 50 })).toContain('x=40, y=50');
     expect(ask({ type: 'canvas' })).toContain('whole canvas');

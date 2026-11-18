@@ -27,6 +27,10 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
   is working on, with its status underneath ("Thinking", "Recolouring the rectangle"). Click a sprite
   to open its chat in the panel, or drag it to move it. Several agents work at the same time. The
   Remove button in an agent's chat takes it off the canvas.
+- **An agent studies the canvas before it starts.** When you add an agent, it first works out what
+  the shapes already on the canvas form, and which parts of its job are already there. Ask one to play
+  tic-tac-toe on a board you have drawn, and it uses your board. Its sprite shows "Studying the
+  canvas" while it looks.
 - **Agents keep their job true without being asked.** An agent restates its job as a standing goal,
   shown at the top of its chat as "Keeping watch". "Order all shapes along the bottom from smallest
   to largest" becomes "every shape sits in one row along the bottom, smallest to largest", so a shape
@@ -78,6 +82,21 @@ canvasWorkflow   canvas-<canvas>            channel ai:canvas-<canvas>
   write shapes to the canvas's channel, and each streams its chat to its own.
 - Children are started with the `ABANDON` parent close policy, so they keep running when the canvas's
   workflow continues as new. It reaches them by workflow id afterwards.
+
+## How an agent reads the canvas
+
+The model is given the canvas as a list of shapes with coordinates. Handed a job and that list
+together, it tends to start from the job ("tic-tac-toe: I need a board") and pass over what the list
+shows, four crossing lines for example. So an agent looks first, as a step of its own:
+
+- **When it is added.** Before the first step of its job, an activity asks the model what the shapes
+  form together, which things the job needs are already there, what is missing, and what the right
+  first move is, which may be to wait. The answer goes back to the model with the job.
+- **When the canvas changes.** The check against its standing goal, described below, already makes
+  it look. What it found there goes with it into the turn.
+
+The job also says where the agent was put, and that this is not where to work. An agent is put on
+an empty spot, and "asked at x, y to play tic-tac-toe" reads as "set up a game at x, y".
 
 ## How agents react to the canvas
 
@@ -291,13 +310,16 @@ tests/      Unit and integration tests
 - There is no login. The browser picks its own client id, and the token endpoint grants it every
   canvas. Authenticate the token and prompt endpoints before you use this for anything real.
 - The conversation lives in workflow state, which lasts as long as the Temporal namespace keeps the
-  workflow. Terminating a canvas's workflow drops its conversation, and a workflow started before
-  this storage was added cannot answer the `conversation` query: terminate it and prompt again.
+  workflow. Terminating a canvas's workflow drops its conversation.
+- Workflow code is changed freely, with no versioning. A workflow started with older code may not
+  replay with newer code: terminate it, and the next prompt starts a fresh one.
 - LiveObjects is the only copy of a canvas. It expires after the channel's object retention period
   with no update. A real app keeps a durable copy in its own database.
 - Agents hear about a person's edits from that person's browser. An edit made by another kind of
   client, such as a script that writes to LiveObjects, is not reported, and agents see it only when
   the next reported change makes them look.
+- Adding an agent costs one extra model call, for it to study the canvas, and a few seconds before
+  its first reply.
 - Every reported change costs one short model call for each agent on the canvas that is keeping
   watch, to check the canvas against its goal. Each message to an agent costs one more, to work out
   its goal again.
