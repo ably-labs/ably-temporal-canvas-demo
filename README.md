@@ -25,6 +25,7 @@ feed asks about the whole canvas.
 | Avatar stack and live cursors | [Ably Spaces](https://ably.com/docs/spaces). The agent enters the space while it works, so it has an avatar and a cursor too. |
 | Agent orchestration | One long-lived [Temporal](https://temporal.io) workflow per canvas. Prompts arrive as signals and run one at a time. |
 | Agent edits to the canvas | The [Ably Temporal plugin](https://ably.com/docs/pub-sub/temporal). The workflow calls `channel.object.publish()` and each call runs as an idempotent activity. |
+| Conversation history | The canvas's workflow stores each turn and the serial of the last persisted message. Browsers load it, then [rewind the channel](https://ably.com/docs/ai-transport/conversation/history) to that serial for live content. |
 | Streamed agent text | [Ably AI Transport](https://ably.com/docs/ai-transport) with the Vercel adaptor, published from an activity through the [realtime channel pool](https://ably.com/docs/pub-sub/channel-pool). |
 | Model calls | [Vercel AI SDK](https://ai-sdk.dev) `streamText`, through the Vercel AI Gateway. |
 | Web app | React, Vite, Tailwind. API functions in `api/` run on Vercel. |
@@ -59,6 +60,32 @@ browser ──POST /api/prompt──▶ Vercel function ──signalWithStart─
 If a model step fails, Temporal retries the activity. Every message carries `requestId`, `step`,
 `activityId` and `attempt` headers, and the retry reuses the message id, so clients replace the
 failed attempt's partial text with the retry's.
+
+## Where the conversation lives
+
+The canvas's workflow is the store for its conversation, in place of a database. This follows AI
+Transport's [history model](https://ably.com/docs/ai-transport/conversation/history#how-it-works).
+
+- **The workflow** keeps each turn (who asked, the prompt, the reply of each finished model step,
+  the actions and the status) and one channel serial: the serial of the last message those turns
+  account for. It moves the serial forward after the prompt is published, after each model step
+  finishes streaming, and after each status message.
+- **The browser** calls `GET /api/conversation`, which runs the workflow's `conversation` query. It
+  shows the stored turns, then gets the channel with `rewind` set to the stored serial and
+  subscribes. Ably delivers every message after the serial as the channel attaches, then live
+  messages, in order. Only that live content comes from Ably.
+- **A reply that is still streaming** when the page loads is not in the store yet. The stored serial
+  is from before that step began, so the rewind delivers the step from its start and the browser
+  carries on from there.
+- **A canvas nobody has prompted** has no workflow and no serial, so the browser subscribes without a
+  rewind and receives live messages only.
+
+Applying a channel message to the feed is idempotent (`src/lib/feed.ts`). A turn can be stored a
+moment before its serial moves, and Ably can deliver the message at the rewind serial itself again,
+so the browser may see a message the stored turns already account for.
+
+The workflow keeps the last 50 turns, carries them across continue-as-new, and no longer completes
+when it is idle, because completing would drop the conversation. The model is shown the last 6 turns.
 
 ## Run it locally
 
@@ -114,7 +141,8 @@ pnpm typecheck
 The integration tests need `ABLY_API_KEY` in `.env.local` and skip without it. They start a worker,
 send a prompt to a new canvas, and check the LiveObjects state, the AI Transport stream a client
 decodes, the status messages, the agent's Spaces membership, and what happens when a model step
-fails and Temporal retries it.
+fails and Temporal retries it. They also check the stored conversation: a second client that loads
+it mid-turn and rewinds to its serial ends up with the same turn as a client that was there throughout.
 
 ## Deploy
 
@@ -131,7 +159,7 @@ long-running process.
 ## Layout
 
 ```
-api/        Vercel functions: token signing, prompt -> workflow signal
+api/        Vercel functions: token signing, prompt -> workflow signal, conversation <- workflow query
 dev/        Vite plugin that serves api/ during local development
 server/     Environment helpers for the worker and the functions
 shared/     Canvas model, tool-call planning, prompts, naming. Pure, used by browser, workflow and tests
@@ -144,6 +172,9 @@ tests/      Unit and integration tests
 
 - There is no login. The browser picks its own client id, and the token endpoint grants it every
   canvas. Authenticate the token and prompt endpoints before you use this for anything real.
+- The conversation lives in workflow state, which lasts as long as the Temporal namespace keeps the
+  workflow. Terminating a canvas's workflow drops its conversation, and a workflow started before
+  this storage was added cannot answer the `conversation` query: terminate it and prompt again.
 - LiveObjects is the only copy of a canvas. It expires after the channel's object retention period
   with no update. A real app keeps a durable copy in its own database.
 - The agent's Spaces membership belongs to a worker's realtime connection, and Temporal can run each

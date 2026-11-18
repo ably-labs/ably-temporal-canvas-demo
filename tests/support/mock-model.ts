@@ -17,7 +17,7 @@ function wordsOf(text: string): string[] {
   return text.match(/\S+\s*/g) ?? [];
 }
 
-export function scriptedModel(steps: ScriptedStep[]) {
+export function scriptedModel(steps: ScriptedStep[], options: { chunkDelayInMs?: number } = {}) {
   let call = 0;
   const model = new MockLanguageModelV4({
     doStream: async () => {
@@ -50,7 +50,7 @@ export function scriptedModel(steps: ScriptedStep[]) {
           usage,
         });
       }
-      return { stream: simulateReadableStream({ chunks, chunkDelayInMs: 5 }) } as never;
+      return { stream: simulateReadableStream({ chunks, chunkDelayInMs: options.chunkDelayInMs ?? 5 }) } as never;
     },
   });
   return { model, calls: () => model.doStreamCalls };

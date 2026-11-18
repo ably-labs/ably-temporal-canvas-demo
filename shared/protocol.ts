@@ -44,6 +44,32 @@ export interface TurnEvent {
 }
 
 /**
+ * One turn of the conversation as the canvas's workflow stores it: the prompt, the agent's reply
+ * so far and the actions it took.
+ */
+export interface StoredTurn {
+  id: string;
+  user: PromptUser;
+  target: PromptTarget;
+  prompt: string;
+  /** The reply text of each finished model step, by step index. */
+  replies: string[];
+  actions: ActionEvent[];
+  status: 'running' | 'completed' | 'failed';
+  error?: string;
+}
+
+/**
+ * The conversation the workflow keeps, in place of a database. `serial` is the channel serial of
+ * the last message the stored turns account for. A client shows the stored turns, then rewinds the
+ * channel to `serial` to receive everything newer, including a reply that is still streaming.
+ */
+export interface StoredConversation {
+  turns: StoredTurn[];
+  serial?: string;
+}
+
+/**
  * Headers the worker's activities put on every AI Transport message, under `extras.headers`.
  * `activityId` and `attempt` let clients drop the output of a superseded activity attempt.
  */

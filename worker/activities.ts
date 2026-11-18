@@ -51,6 +51,8 @@ export interface StreamStepResult {
   /** The assistant (and any tool) messages of this step, to append to the conversation. */
   responseMessages: ModelMessage[];
   finishReason: string;
+  /** The channel serial of the last message the step published. */
+  serial?: string;
 }
 
 /** The id of the UI message that one model step streams into. Stable across activity retries. */
@@ -74,7 +76,7 @@ export function createActivities({ pool, presence, objectIds, model }: ActivityD
      * Starts a turn: the agent joins the canvas's space, and the user's prompt goes on the channel
      * so every collaborator sees who asked for what.
      */
-    async beginTurn({ channelName, prompt }: { channelName: string; prompt: PromptInput }): Promise<void> {
+    async beginTurn({ channelName, prompt }: { channelName: string; prompt: PromptInput }): Promise<{ serial?: string }> {
       await bestEffort('enter space', () => presence.enter(channelName, 'thinking'));
       const channel = pool.get(channelName);
       try {
@@ -84,7 +86,12 @@ export function createActivities({ pool, presence, objectIds, model }: ActivityD
           metadata: { user: prompt.user, target: prompt.target },
           parts: [{ type: 'text', text: prompt.text }],
         };
-        await vercelAdaptor(channel).send({ type: 'user-message', message }, { headers: { requestId: prompt.id } });
+        // The workflow stores the serial, so a client that loads now rewinds to just after the prompt.
+        const { serial } = await vercelAdaptor(channel).send(
+          { type: 'user-message', message },
+          { headers: { requestId: prompt.id } },
+        );
+        return { serial };
       } finally {
         channel.release();
       }
@@ -133,7 +140,7 @@ export function createActivities({ pool, presence, objectIds, model }: ActivityD
           // The default hides the cause. This text only reaches the worker's logs and Temporal.
           onError: (error) => (error instanceof Error ? error.message : String(error)),
         });
-        await adaptor.pipe(failOnErrorChunk(chunks), { signal, headers: { ...headers } });
+        const { serial } = await adaptor.pipe(failOnErrorChunk(chunks), { signal, headers: { ...headers } });
 
         const [text, toolCalls, response, finishReason] = await Promise.all([
           result.text,
@@ -150,6 +157,7 @@ export function createActivities({ pool, presence, objectIds, model }: ActivityD
           })),
           responseMessages: response.messages,
           finishReason,
+          serial,
         };
       } catch (error) {
         // Temporal cancelled the activity, so report the cancel rather than the error it caused.
@@ -162,10 +170,19 @@ export function createActivities({ pool, presence, objectIds, model }: ActivityD
     },
 
     /** Ends a step's response on the channel after its activity has failed for good. */
-    async abortStep({ channelName, turnId, step }: { channelName: string; turnId: string; step: number }): Promise<void> {
+    async abortStep({
+      channelName,
+      turnId,
+      step,
+    }: {
+      channelName: string;
+      turnId: string;
+      step: number;
+    }): Promise<{ serial?: string }> {
       const channel = pool.get(channelName);
       try {
-        await vercelAdaptor(channel).send({ type: 'abort' }, { headers: { requestId: turnId, step } });
+        const { serial } = await vercelAdaptor(channel).send({ type: 'abort' }, { headers: { requestId: turnId, step } });
+        return { serial };
       } finally {
         channel.release();
       }

@@ -11,6 +11,10 @@
  *      `channel.object.publish()` from the Ably Temporal plugin. Each one is its own activity with
  *      deterministic operation ids, so a retry is not applied twice.
  *   3. The tool results go back to the model for the next step, until it answers with text.
+ *
+ * The workflow is also the conversation's store. It keeps each turn's prompt, reply and actions,
+ * with the channel serial of the last message they account for. A client reads them with the
+ * `conversation` query, then rewinds the channel to that serial for everything newer.
  */
 import {
   ActivityCancellationType,
@@ -36,23 +40,20 @@ import { type ActionPlan, applyPlan, type PlannedOp, planToolCall, shapeEntries 
 import { buildSystemPrompt, buildUserPrompt } from '../shared/agent-prompt.js';
 import { type CanvasSnapshot, parseCanvas } from '../shared/canvas.js';
 import { ACTION_MESSAGE_NAME, AGENT_CLIENT_ID, spaceChannelNameFor, TURN_MESSAGE_NAME } from '../shared/config.js';
-import type { ActionEvent, PromptInput, TurnEvent } from '../shared/protocol.js';
+import { newerSerial, replyText, snapshotConversation, trimTurns } from '../shared/conversation.js';
+import type { ActionEvent, PromptInput, StoredConversation, StoredTurn, TurnEvent } from '../shared/protocol.js';
 import type { CanvasActivities, StepToolCall } from './activities.js';
-
-export interface TurnSummary {
-  user: string;
-  prompt: string;
-  reply: string;
-  actions: string[];
-}
 
 export interface CanvasWorkflowInput {
   canvasId: string;
   channelName: string;
-  /** How long the workflow waits for another prompt before it completes. */
+  /**
+   * How long the workflow waits for another prompt before it completes. Unset, it waits for good:
+   * the workflow holds the conversation, and an idle workflow costs nothing to keep.
+   */
   idleTimeoutMs?: number;
   /** Carried across continue-as-new. */
-  history?: TurnSummary[];
+  conversation?: StoredConversation;
   pending?: PromptInput[];
 }
 
@@ -62,16 +63,18 @@ export interface CanvasWorkflowState {
   activeTurnId: string | null;
   queued: number;
   completedTurns: number;
-  history: TurnSummary[];
+  conversation: StoredConversation;
 }
 
 export const promptSignal = defineSignal<[PromptInput]>('prompt');
 export const stateQuery = defineQuery<CanvasWorkflowState>('state');
+/** The stored turns and the serial to rewind the channel to. The API serves it to browsers. */
+export const conversationQuery = defineQuery<StoredConversation>('conversation');
 
 const MAX_STEPS = 6;
-const HISTORY_TURNS = 6;
+/** How many earlier turns the model is shown. */
+const MODEL_HISTORY_TURNS = 6;
 const TURNS_BEFORE_CONTINUE_AS_NEW = 40;
-const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 const { beginTurn, prepareShapeCreate, endTurn, abortStep } = proxyActivities<CanvasActivities>({
   startToCloseTimeout: '30 seconds',
@@ -103,8 +106,7 @@ const statusAbly = new TemporalAblyHttpClient({
 
 export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ completedTurns: number }> {
   const queue: PromptInput[] = [...(input.pending ?? [])];
-  const history: TurnSummary[] = [...(input.history ?? [])];
-  const idleTimeoutMs = input.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const conversation: StoredConversation = snapshotConversation(input.conversation ?? { turns: [] });
   let activeTurnId: string | null = null;
   let completedTurns = 0;
 
@@ -117,46 +119,67 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     activeTurnId,
     queued: queue.length,
     completedTurns,
-    history,
+    conversation: snapshotConversation(conversation),
   }));
+  setHandler(conversationQuery, () => snapshotConversation(conversation));
 
   for (;;) {
     if (queue.length === 0) {
-      const received = await condition(() => queue.length > 0, idleTimeoutMs);
-      if (!received) return { completedTurns };
+      if (input.idleTimeoutMs === undefined) await condition(() => queue.length > 0);
+      else if (!(await condition(() => queue.length > 0, input.idleTimeoutMs))) return { completedTurns };
     }
     const prompt = queue.shift()!;
     activeTurnId = prompt.id;
-    const summary = await runTurn(input.channelName, prompt, history);
+    await runTurn(input.channelName, prompt, conversation);
     activeTurnId = null;
     completedTurns += 1;
-    history.push(summary);
-    while (history.length > HISTORY_TURNS) history.shift();
+    conversation.turns = trimTurns(conversation.turns);
 
     if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
-      await continueAsNew<typeof canvasWorkflow>({ ...input, history, pending: queue });
+      await continueAsNew<typeof canvasWorkflow>({ ...input, conversation, pending: queue });
     }
   }
 }
 
-/** Runs one prompt to completion. A failed turn is reported to the canvas and does not fail the workflow. */
-async function runTurn(channelName: string, prompt: PromptInput, history: TurnSummary[]): Promise<TurnSummary> {
+/**
+ * Runs one prompt to completion, and stores the turn as it goes. A failed turn is reported to the
+ * canvas and does not fail the workflow.
+ *
+ * Each time something lands on the channel, the turn and the stored serial are updated in the same
+ * workflow task, so a query never sees a serial that is ahead of the turns. A turn can be ahead of
+ * the serial for a moment, and a rewind can deliver the message at the serial itself again. Either
+ * way a client receives a message it already has, and ignores it.
+ */
+async function runTurn(channelName: string, prompt: PromptInput, conversation: StoredConversation): Promise<void> {
   const turnId = prompt.id;
   const channel = ably.channels.get(channelName);
-  const summary: TurnSummary = { user: prompt.user.name, prompt: prompt.text, reply: '', actions: [] };
+  const earlier = conversation.turns.filter((turn) => turn.status !== 'running').slice(-MODEL_HISTORY_TURNS);
+  const turn: StoredTurn = {
+    id: turnId,
+    user: prompt.user,
+    target: prompt.target,
+    prompt: prompt.text,
+    replies: [],
+    actions: [],
+    status: 'running',
+  };
+  conversation.turns.push(turn);
+  const persistedUpTo = (serial: string | null | undefined) => {
+    conversation.serial = newerSerial(conversation.serial, serial);
+  };
   let step = 0;
 
   try {
-    await publishStatus<TurnEvent>(channelName, TURN_MESSAGE_NAME, { turnId, status: 'started' });
-    await beginTurn({ channelName, prompt });
+    persistedUpTo(await publishStatus<TurnEvent>(channelName, TURN_MESSAGE_NAME, { turnId, status: 'started' }));
+    // From here a client that loads rewinds to just after the prompt, and gets the whole reply.
+    persistedUpTo((await beginTurn({ channelName, prompt })).serial);
 
     let canvas = parseCanvas(await channel.object.get());
     const collaborators = await listCollaborators(channelName);
     const messages: ModelMessage[] = [
-      ...historyMessages(history),
+      ...historyMessages(earlier),
       { role: 'user', content: buildUserPrompt(prompt, canvas) },
     ];
-    const replies: string[] = [];
 
     for (; step < MAX_STEPS; step++) {
       const result = await streamStep({
@@ -168,7 +191,8 @@ async function runTurn(channelName: string, prompt: PromptInput, history: TurnSu
         allowTools: step < MAX_STEPS - 1,
       });
       messages.push(...result.responseMessages);
-      if (result.text.trim()) replies.push(result.text.trim());
+      turn.replies[step] = result.text.trim();
+      persistedUpTo(result.serial);
 
       const pending = unansweredToolCalls(result.toolCalls, result.responseMessages);
       if (pending.length === 0) break;
@@ -177,17 +201,17 @@ async function runTurn(channelName: string, prompt: PromptInput, history: TurnSu
       for (const call of pending) {
         const plan = planToolCall(call, canvas, { newShapeId });
         const outcome = await executePlan(channelName, plan);
-        if (outcome.ok) {
-          canvas = applyPlan(canvas, plan);
-          summary.actions.push(outcome.summary);
-        }
-        await publishStatus<ActionEvent>(channelName, ACTION_MESSAGE_NAME, {
+        if (outcome.ok) canvas = applyPlan(canvas, plan);
+        const action: ActionEvent = {
           turnId,
           toolCallId: call.toolCallId,
           tool: call.toolName,
           ok: outcome.ok,
           summary: outcome.summary,
-        });
+        };
+        const actionSerial = await publishStatus<ActionEvent>(channelName, ACTION_MESSAGE_NAME, action);
+        turn.actions.push(action);
+        persistedUpTo(actionSerial);
         toolResults.push({
           type: 'tool-result',
           toolCallId: call.toolCallId,
@@ -204,25 +228,31 @@ async function runTurn(channelName: string, prompt: PromptInput, history: TurnSu
       canvas = parseCanvas(await channel.object.get());
     }
 
-    summary.reply = replies.join(' ');
-    await publishStatus<TurnEvent>(channelName, TURN_MESSAGE_NAME, { turnId, status: 'completed' });
+    const completedSerial = await publishStatus<TurnEvent>(channelName, TURN_MESSAGE_NAME, { turnId, status: 'completed' });
+    turn.status = 'completed';
+    persistedUpTo(completedSerial);
   } catch (error) {
     const message = describeError(error);
-    summary.reply = `(failed: ${message})`;
     await CancellationScope.nonCancellable(async () => {
       await abortStep({ channelName, turnId, step }).catch((abortError) =>
         log.warn('abortStep failed', { error: describeError(abortError) }),
       );
-      await publishStatus<TurnEvent>(channelName, TURN_MESSAGE_NAME, { turnId, status: 'failed', error: message });
+      const failedSerial = await publishStatus<TurnEvent>(channelName, TURN_MESSAGE_NAME, {
+        turnId,
+        status: 'failed',
+        error: message,
+      });
+      turn.status = 'failed';
+      turn.error = message;
+      persistedUpTo(failedSerial);
       await endTurn({ channelName });
     });
     if (isCancellation(error)) throw error;
     log.error('Turn failed', { turnId, error: message });
-    return summary;
+    return;
   }
 
   await endTurn({ channelName });
-  return summary;
 }
 
 type Outcome = { ok: boolean; summary: string };
@@ -264,13 +294,18 @@ function toObjectOperation(op: PlannedOp): HttpObjectOperation {
   return op.path === undefined ? { objectId: 'root', mapSet: op.mapSet } : { path: op.path, mapSet: op.mapSet };
 }
 
-/** Status messages are best-effort: a failed one is logged and does not fail the turn. */
-async function publishStatus<T>(channelName: string, name: string, data: T): Promise<void> {
+/**
+ * Publishes a status message and returns its channel serial. Status messages are best-effort: a
+ * failed one is logged, returns no serial and does not fail the turn.
+ */
+async function publishStatus<T>(channelName: string, name: string, data: T): Promise<string | undefined> {
   try {
-    await statusAbly.channels.get(channelName).publish(name, data);
+    const { serials } = await statusAbly.channels.get(channelName).publish(name, data);
+    return serials.at(-1) ?? undefined;
   } catch (error) {
     if (isCancellation(error)) throw error;
     log.warn('Status publish failed', { name, error: describeError(error) });
+    return undefined;
   }
 }
 
@@ -305,16 +340,19 @@ function unansweredToolCalls(toolCalls: StepToolCall[], responseMessages: ModelM
   return toolCalls.filter((call) => !answered.has(call.toolCallId));
 }
 
-function historyMessages(history: TurnSummary[]): ModelMessage[] {
-  return history.flatMap((turn): ModelMessage[] => [
-    { role: 'user', content: `${turn.user} asked: ${turn.prompt}` },
-    {
-      role: 'assistant',
-      content: [turn.reply, turn.actions.length > 0 ? `(Actions taken: ${turn.actions.join('; ')})` : '']
-        .filter(Boolean)
-        .join(' ') || '(no reply)',
-    },
-  ]);
+/** Earlier turns, as the model sees them. */
+function historyMessages(turns: StoredTurn[]): ModelMessage[] {
+  return turns.flatMap((turn): ModelMessage[] => {
+    const done = turn.actions.filter((action) => action.ok).map((action) => action.summary);
+    const reply = turn.status === 'failed' ? `(failed: ${turn.error ?? 'unknown error'})` : replyText(turn);
+    return [
+      { role: 'user', content: `${turn.user.name} asked: ${turn.prompt}` },
+      {
+        role: 'assistant',
+        content: [reply, done.length > 0 ? `(Actions taken: ${done.join('; ')})` : ''].filter(Boolean).join(' ') || '(no reply)',
+      },
+    ];
+  });
 }
 
 const newShapeId = (): string => uuid4().replace(/-/g, '').slice(0, 8);

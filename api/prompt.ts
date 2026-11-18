@@ -2,24 +2,10 @@
  * Hands a prompt to the canvas's agent. The browser never talks to Temporal: this function
  * signals the canvas's workflow, and starts it first if it is not running.
  */
-import { Client, Connection } from '@temporalio/client';
 import { CANVAS_WORKFLOW_TYPE, channelNameFor, isValidCanvasId, TASK_QUEUE, workflowIdForCanvas } from '../shared/config.js';
 import { type PromptInput, validatePrompt } from '../shared/protocol.js';
-import { channelTemplate, temporalConnectionOptions, temporalEnv } from '../server/env.js';
-
-let clientPromise: Promise<Client> | undefined;
-
-function temporalClient(): Promise<Client> {
-  clientPromise ??= (async () => {
-    const config = temporalEnv();
-    const connection = await Connection.connect(temporalConnectionOptions(config));
-    return new Client({ connection, namespace: config.namespace });
-  })();
-  clientPromise.catch(() => {
-    clientPromise = undefined;
-  });
-  return clientPromise;
-}
+import { channelTemplate } from '../server/env.js';
+import { temporalClient } from '../server/temporal-client.js';
 
 export async function POST(request: Request): Promise<Response> {
   let canvasId: unknown;

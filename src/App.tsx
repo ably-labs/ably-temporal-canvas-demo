@@ -5,23 +5,28 @@ import { ChannelProvider, PubSubClientProvider } from '@ably/pubsub-device/react
 import { createSpacesClient, type SpacesClient } from '@ably/spaces';
 import { SpaceProvider, SpacesClientProvider } from '@ably/spaces/react';
 import { spaceNameFor } from '../shared/config';
+import type { StoredConversation } from '../shared/protocol';
 import { Workspace } from './components/Workspace';
+import { loadConversation } from './lib/api';
 import { channelNameForCanvas, currentCanvasId } from './lib/canvas-id';
 import { loadIdentity } from './lib/identity';
 
-// Defined once: changing a channel's options after it attaches reattaches it.
-const CHANNEL_OPTIONS: ChannelOptions = {
-  // Messages carry the agent's stream, objects carry the canvas.
-  modes: ['SUBSCRIBE', 'OBJECT_SUBSCRIBE', 'OBJECT_PUBLISH'],
-  // Replay recent agent activity to a client that joins or reloads.
-  params: { rewind: '100' },
-};
+// Messages carry the agent's stream, objects carry the canvas.
+const CHANNEL_MODES: ChannelOptions['modes'] = ['SUBSCRIBE', 'OBJECT_SUBSCRIBE', 'OBJECT_PUBLISH'];
+
+interface Loaded {
+  conversation: StoredConversation;
+  error?: string;
+  /** Built once per load: changing a channel's options after it attaches reattaches it. */
+  channelOptions: ChannelOptions;
+}
 
 export function App() {
   const identity = useMemo(loadIdentity, []);
   const canvasId = useMemo(currentCanvasId, []);
   const channelName = useMemo(() => channelNameForCanvas(canvasId), [canvasId]);
   const [clients, setClients] = useState<{ ably: PubSubClient; spaces: SpacesClient }>();
+  const [loaded, setLoaded] = useState<Loaded>();
 
   useEffect(() => {
     // The browser fetches a token from the API, so it never holds the API key.
@@ -34,14 +39,36 @@ export function App() {
     return () => ably.close();
   }, [identity.clientId]);
 
-  if (!clients) return null;
+  // Load the stored conversation first. Its serial is where the channel rewinds to, and the
+  // rewind has to be in the channel's options before the channel attaches.
+  useEffect(() => {
+    let cancelled = false;
+    loadConversation(canvasId).then(({ conversation, error }) => {
+      if (cancelled) return;
+      const { serial } = conversation;
+      // With no stored serial there is nothing to catch up on, so the channel delivers live messages only.
+      const channelOptions: ChannelOptions = serial ? { modes: CHANNEL_MODES, params: { rewind: serial } } : { modes: CHANNEL_MODES };
+      setLoaded({ conversation, error, channelOptions });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [canvasId]);
+
+  if (!clients || !loaded) return null;
 
   return (
     <PubSubClientProvider client={clients.ably}>
-      <ChannelProvider channelName={channelName} options={CHANNEL_OPTIONS}>
+      <ChannelProvider channelName={channelName} options={loaded.channelOptions}>
         <SpacesClientProvider client={clients.spaces}>
           <SpaceProvider name={spaceNameFor(channelName)}>
-            <Workspace canvasId={canvasId} channelName={channelName} identity={identity} />
+            <Workspace
+              canvasId={canvasId}
+              channelName={channelName}
+              identity={identity}
+              stored={loaded.conversation}
+              loadError={loaded.error}
+            />
           </SpaceProvider>
         </SpacesClientProvider>
       </ChannelProvider>

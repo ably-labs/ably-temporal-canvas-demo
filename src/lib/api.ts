@@ -1,4 +1,4 @@
-import type { PromptInput, PromptRequestBody, PromptTarget } from '../../shared/protocol';
+import type { PromptInput, PromptRequestBody, PromptTarget, StoredConversation } from '../../shared/protocol';
 import type { Identity } from './identity';
 
 export async function sendPrompt(
@@ -25,4 +25,19 @@ export async function sendPrompt(
     throw new Error(detail?.error ?? `The request failed (${response.status})`);
   }
   return prompt;
+}
+
+/**
+ * Loads the canvas's stored conversation from its workflow, through the API. When it cannot be
+ * loaded, the app still opens: it shows no earlier turns, and receives live messages only.
+ */
+export async function loadConversation(canvasId: string): Promise<{ conversation: StoredConversation; error?: string }> {
+  try {
+    const response = await fetch(`/api/conversation?canvasId=${encodeURIComponent(canvasId)}`);
+    const body = (await response.json()) as StoredConversation & { error?: string };
+    if (!response.ok) throw new Error(body.error ?? `The request failed (${response.status})`);
+    return { conversation: { turns: body.turns ?? [], serial: body.serial } };
+  } catch (error) {
+    return { conversation: { turns: [] }, error: error instanceof Error ? error.message : 'The conversation could not be loaded' };
+  }
 }

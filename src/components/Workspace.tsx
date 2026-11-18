@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSpace } from '@ably/spaces/react';
-import type { PromptTarget } from '../../shared/protocol';
+import type { PromptTarget, StoredConversation } from '../../shared/protocol';
 import { useAgentFeed } from '../hooks/useAgentFeed';
 import { useCanvas } from '../hooks/useCanvas';
 import { sendPrompt } from '../lib/api';
@@ -13,14 +13,19 @@ interface Props {
   canvasId: string;
   channelName: string;
   identity: Identity;
+  /** The conversation the canvas's workflow has stored. The channel is rewound to its serial. */
+  stored: StoredConversation;
+  loadError?: string;
 }
 
-export function Workspace({ canvasId, channelName, identity }: Props) {
+export function Workspace({ canvasId, channelName, identity, stored, loadError }: Props) {
   // The feed subscribes to the channel before `useCanvas` attaches it, so the rewind is not missed.
-  const feed = useAgentFeed(channelName);
+  const feed = useAgentFeed(channelName, stored);
   const canvas = useCanvas();
   const { space } = useSpace();
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(
+    loadError ? `Earlier agent activity could not be loaded: ${loadError}` : null,
+  );
 
   // Enter the space, so this user appears in everyone's avatar stack and can share a cursor.
   useEffect(() => {
