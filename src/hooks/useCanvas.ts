@@ -3,7 +3,7 @@
  * Every collaborator and the agent write to the same objects, and Ably merges the writes.
  */
 import { useCallback, useMemo } from 'react';
-import { LiveMap, type LiveMapPathObject, type Value } from '@ably/pubsub-device/liveobjects';
+import { LiveMap, type LiveMapBatchContext, type LiveMapPathObject, type Value } from '@ably/pubsub-device/liveobjects';
 import { useObject } from '@ably/pubsub-device/liveobjects/react';
 import {
   type AgentActor,
@@ -27,7 +27,14 @@ export interface CanvasApi {
   error: string | null;
   addShape(shape: Omit<Shape, 'id' | 'z'>): string;
   updateShape(id: string, patch: ShapePatch): void;
+  /**
+   * Changes several shapes at once, keyed by shape id. The changes go out as one LiveObjects batch,
+   * which is one channel message, so everyone sees the shapes change together.
+   */
+  updateShapes(patches: Record<string, ShapePatch>): void;
   removeShape(id: string): void;
+  /** Removes several shapes at once, as one LiveObjects batch. */
+  removeShapes(ids: string[]): void;
   setBackground(color: string): void;
   /** The agents on the canvas. Each is an object in LiveObjects, beside the shapes. */
   agents: AgentActor[];
@@ -75,9 +82,42 @@ export function useCanvas(): CanvasApi {
     [object],
   );
 
+  const updateShapes = useCallback(
+    (patches: Record<string, ShapePatch>) => {
+      if (!object || Object.keys(patches).length === 0) return;
+      // One batch on the root for every shape: a batch on each shape would be a message per shape,
+      // and the shapes of a group being moved would arrive, and be drawn, one after another.
+      object
+        .batch((root) => {
+          for (const [id, patch] of Object.entries(patches)) {
+            const shape = root.get(shapeKey(id)) as LiveMapBatchContext<Record<string, Value>> | undefined;
+            // A shape that someone has deleted meanwhile is left out.
+            if (!shape) continue;
+            for (const [key, next] of Object.entries(patch)) {
+              if (next !== undefined) shape.set(key, next);
+            }
+          }
+        })
+        .catch(report('update shapes'));
+    },
+    [object],
+  );
+
   const removeShape = useCallback(
     (id: string) => {
       object?.remove(shapeKey(id)).catch(report('remove shape'));
+    },
+    [object],
+  );
+
+  const removeShapes = useCallback(
+    (ids: string[]) => {
+      if (!object || ids.length === 0) return;
+      object
+        .batch((root) => {
+          for (const id of ids) root.remove(shapeKey(id));
+        })
+        .catch(report('remove shapes'));
     },
     [object],
   );
@@ -147,7 +187,9 @@ export function useCanvas(): CanvasApi {
     error: error ? error.message : null,
     addShape,
     updateShape,
+    updateShapes,
     removeShape,
+    removeShapes,
     setBackground,
   };
 }

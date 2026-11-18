@@ -125,7 +125,7 @@ function draftBounds(draft: Draft): Pick<Shape, 'x' | 'y' | 'width' | 'height' |
 }
 
 export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, onSuggestAgents, onSelectionChange }: Props) {
-  const { canvas, agents, ready, addShape, updateShape, removeShape, moveAgent } = api;
+  const { canvas, agents, ready, addShape, updateShape, updateShapes, removeShape, removeShapes, moveAgent } = api;
   const svgRef = useRef<SVGSVGElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
@@ -223,7 +223,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
   }, [selectedIds, canvas.shapes]);
 
   const deleteSelected = useCallback(() => {
-    for (const id of selectedIds) removeShape(id);
+    removeShapes(selectedIds);
     setSelectedIds([]);
     setEditingId(null);
   }, [selectedIds, removeShape]);
@@ -421,7 +421,8 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
     const moved = drag.moved || Math.abs(delta.x) > DRAG_THRESHOLD || Math.abs(delta.y) > DRAG_THRESHOLD;
     setDrag({ ...drag, delta, moved });
     if (moved && writeNow()) {
-      for (const shape of moving) updateShape(shape.id, { x: drag.starts[shape.id].x + delta.x, y: drag.starts[shape.id].y + delta.y });
+      // One write for the whole group, so it moves as one for everyone else too.
+      updateShapes(Object.fromEntries(moving.map((shape) => [shape.id, { x: drag.starts[shape.id].x + delta.x, y: drag.starts[shape.id].y + delta.y }])));
     }
   };
 
@@ -453,7 +454,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
 
   const setColor = (color: string) => {
     setNewShapeColor(color);
-    if (tool === 'select') for (const shape of selectedShapes) updateShape(shape.id, { color });
+    if (tool === 'select') updateShapes(Object.fromEntries(selectedShapes.map((shape) => [shape.id, { color }])));
   };
 
   const onPointerUp = () => {
@@ -469,7 +470,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
     if (marquee) setMarquee(null);
     if (drag) {
       if (drag.moved) {
-        for (const [id, start] of Object.entries(drag.starts)) updateShape(id, { x: start.x + drag.delta.x, y: start.y + drag.delta.y });
+        updateShapes(Object.fromEntries(Object.entries(drag.starts).map(([id, start]) => [id, { x: start.x + drag.delta.x, y: start.y + drag.delta.y }])));
       }
       setDrag(null);
     }
