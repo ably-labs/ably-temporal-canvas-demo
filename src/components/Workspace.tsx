@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSpace } from '@ably/spaces/react';
 import type { AgentActor } from '../../shared/canvas';
-import { CANVAS_AGENT_NAME } from '../../shared/config';
+import { CANVAS_AGENT_NAME, isValidAgentId } from '../../shared/config';
 import type { PromptInput, PromptTarget, StoredConversation } from '../../shared/protocol';
 import { useAgentFeed } from '../hooks/useAgentFeed';
 import { useCanvas } from '../hooks/useCanvas';
 import { matchesQuery, useMediaQuery, WIDE_QUERY } from '../hooks/useMediaQuery';
+import { type PushState, usePushNotifications } from '../hooks/usePushNotifications';
 import { newAgentId, suggestAgentColor } from '../lib/agents';
 import { addAgent, removeAgent, sendPrompt, setModel } from '../lib/api';
 import type { Identity } from '../lib/identity';
+import { promptUser } from '../lib/push';
 import { AgentChat } from './AgentChat';
 import { AgentPanel } from './AgentPanel';
 import { AvatarStack, RobotIcon, SparkleIcon } from './AvatarStack';
@@ -34,14 +36,14 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
     loadError ? `Earlier agent activity could not be loaded: ${loadError}` : null,
   );
   /** The agent whose chat is open. Null is the canvas's own agent, which has no sprite. */
-  const [activeAgentId, setActiveAgentId] = useState<string | null>(null);
+  const [activeAgentId, setActiveAgentId] = useState<string | null>(agentFromUrl);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   /** The jobs this browser has just given to new agents, to show in their chats at once. */
   const [firstPrompts, setFirstPrompts] = useState<Record<string, PromptInput>>({});
   /** In a wide window the chat drawer sits beside the canvas. In a narrow one it covers the canvas. */
   const wide = useMediaQuery(WIDE_QUERY);
   /** Whether the chat drawer is open. A wide window remembers the choice. */
-  const [chatOpen, setChatOpen] = useState(readChatOpen);
+  const [chatOpen, setChatOpen] = useState(() => readChatOpen() || agentFromUrl() !== null);
   const showChat = useCallback((open: boolean) => {
     setChatOpen(open);
     // A drawer that covers the canvas starts closed on every visit, so there is nothing to remember.
@@ -79,11 +81,11 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
     if (activeAgentId && canvas.ready && !activeAgent && !firstPrompts[activeAgentId]) setActiveAgentId(null);
   }, [activeAgentId, activeAgent, canvas.ready, firstPrompts]);
 
-  const user = useMemo(() => ({ clientId: identity.clientId, name: identity.name }), [identity]);
+  const push = usePushNotifications(setNotice);
   const target: PromptTarget = selectedIds.length > 0 ? { type: 'shapes', shapeIds: selectedIds } : { type: 'canvas' };
 
   const askCanvasAgent = async (text: string) => {
-    const prompt: PromptInput = { id: crypto.randomUUID(), text, target, user };
+    const prompt: PromptInput = { id: crypto.randomUUID(), text, target, user: promptUser(identity) };
     canvasFeed.addLocalPrompt(prompt);
     try {
       await sendPrompt(canvasId, prompt);
@@ -107,7 +109,7 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
         notes: '',
       };
       // The job is about where the agent stands, and becomes the first message of its chat.
-      const job: PromptInput = { id: crypto.randomUUID(), text: jobText, target: { type: 'point', x: agent.x, y: agent.y }, user };
+      const job: PromptInput = { id: crypto.randomUUID(), text: jobText, target: { type: 'point', x: agent.x, y: agent.y }, user: promptUser(identity) };
       canvas.addAgent(agent);
       setFirstPrompts((previous) => ({ ...previous, [agent.id]: job }));
       // In a narrow window the drawer would cover the new agent, so its chat waits behind the chat button.
@@ -122,7 +124,7 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
         setNotice(error instanceof Error ? error.message : 'The agent could not be added');
       }
     },
-    [agents, canvas, canvasId, openAgent, user],
+    [agents, canvas, canvasId, identity, openAgent],
   );
 
   const dismissAgent = async (agent: AgentActor) => {
@@ -185,6 +187,7 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <AvatarStack selfClientId={identity.clientId} agents={agents} onOpenAgent={openAgent} />
+          {push.state !== 'unsupported' && <NotifyButton state={push.state} onClick={push.toggle} />}
           {/* In a narrow window there is no room for the rail, so the chat button is here. */}
           {!wide && !chatOpen && chatButton}
         </div>
@@ -361,6 +364,43 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
 }
 
 const CHAT_OPEN_KEY = 'canvas.chatOpen';
+
+/** The agent whose chat to open, when the page was opened from one of its notifications. */
+function agentFromUrl(): string | null {
+  const agentId = new URLSearchParams(window.location.search).get('agent');
+  return isValidAgentId(agentId) ? agentId : null;
+}
+
+const NOTIFY_LABEL: Record<Exclude<PushState, 'unsupported'>, string> = {
+  off: 'Turn on notifications: agents can then tell you what happened after you leave the canvas',
+  on: 'Notifications are on: agents can reach you after you leave the canvas. Press to turn them off',
+  working: 'Notifications…',
+  blocked: 'Notifications are blocked for this site in your browser settings',
+};
+
+/** Turns push notifications from agents on and off for this browser. */
+function NotifyButton({ state, onClick }: { state: Exclude<PushState, 'unsupported'>; onClick(): void }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={state === 'working' || state === 'blocked'}
+      aria-pressed={state === 'on'}
+      aria-label={NOTIFY_LABEL[state]}
+      title={NOTIFY_LABEL[state]}
+      data-testid="notify-toggle"
+      data-state={state}
+      className={`relative grid h-9 w-9 shrink-0 place-items-center rounded-md transition disabled:opacity-50 ${
+        state === 'on' ? 'bg-violet-50 text-violet-700 hover:bg-violet-100' : 'text-slate-600 hover:bg-slate-100'
+      }`}
+    >
+      <svg viewBox="0 0 20 20" className="h-5 w-5" fill={state === 'on' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={1.6} aria-hidden="true">
+        <path d="M10 3a4.5 4.5 0 00-4.5 4.5c0 3.5-1.5 4.5-1.5 5.5h12c0-1-1.5-2-1.5-5.5A4.5 4.5 0 0010 3z" strokeLinejoin="round" />
+        <path d="M8.5 15.5a1.5 1.5 0 003 0" strokeLinecap="round" fill="none" />
+        {(state === 'off' || state === 'blocked') && <path d="M3.5 3.5l13 13" strokeLinecap="round" />}
+      </svg>
+    </button>
+  );
+}
 
 /** Open beside the canvas unless it was collapsed. Closed where it would cover the canvas. */
 function readChatOpen(): boolean {

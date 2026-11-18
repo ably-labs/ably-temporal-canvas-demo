@@ -9,6 +9,7 @@ import { useAgentFeed } from '../hooks/useAgentFeed';
 import { channelNameForAgent } from '../lib/agents';
 import { loadConversation, sendPrompt } from '../lib/api';
 import type { Identity } from '../lib/identity';
+import { promptUser } from '../lib/push';
 import { AgentPanel } from './AgentPanel';
 
 interface Props {
@@ -57,7 +58,7 @@ function LoadedChat({ canvasId, agent, identity, firstPrompt, target, selectedCo
       id: crypto.randomUUID(),
       text,
       target,
-      user: { clientId: identity.clientId, name: identity.name },
+      user: promptUser(identity),
     };
     feed.addLocalPrompt(prompt);
     try {

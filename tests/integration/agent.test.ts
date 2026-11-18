@@ -464,6 +464,8 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     alreadyThere: Shape[] = [],
     /** Where the agent is put. People put agents on an empty spot, away from what is there. */
     standsAt: { x: number; y: number } = { x: 600, y: 400 },
+    /** Who gives the agent its job. */
+    user: PromptInput['user'] = { clientId: 'user-test0001', name: 'Tess' },
   ) {
     const canvasId = `test-${randomUUID().slice(0, 8)}`;
     const workflowId = workflowIdForCanvas(canvasId);
@@ -473,7 +475,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     const object = http.channels.get(canvasChannelName).object;
     const agent = { id: 'ag3nt001', name: 'Pixel', ...standsAt, color: '#8b5cf6' };
     const childId = agentWorkflowId(canvasId, agent.id);
-    const user = { clientId: 'user-test0001', name: 'Tess' };
 
     await object.publish({
       path: agentKey(agent.id),
@@ -516,6 +517,8 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       expect.poll(async () => (await childState())?.completedTurns, { timeout: 90_000, interval: 250 }).toBe(count);
 
     return {
+      canvasId,
+      canvasChannelName,
       object,
       chat: chat.observed,
       parent,
@@ -537,6 +540,107 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       },
     };
   }
+
+  /** A job that ends with the agent telling Tess it is done. */
+  const notifyScript = (): ScriptedStep[] => [
+    { text: 'The canvas is empty.' },
+    {
+      text: 'Drawing it. ',
+      toolCalls: [
+        { toolName: 'create_shape', input: { kind: 'rectangle', x: 100, y: 100, width: 100, height: 100, color: RED } },
+        { toolName: 'notify_person', input: { name: 'tess', message: 'Your red square is on the canvas.' } },
+      ],
+    },
+    { text: 'The square is drawn.' },
+    { text: '{"watch": false, "goal": ""}' },
+  ];
+  const tessWithDevice = { clientId: `user-${randomUUID().replace(/-/g, '').slice(0, 12)}`, name: 'Tess', deviceId: 'device-test-0001' };
+
+  it.skipIf(liveModel)('sends a push notification to someone who has left the canvas', async () => {
+    const { model, calls } = scriptedModel(notifyScript());
+    // Tess gives the agent its job, and is not in the canvas's presence set.
+    const setup = await canvasWithAgent(model, 'Draw a red square and tell me when it is done.', [], undefined, tessWithDevice);
+    try {
+      await setup.turnsDone(1);
+      const state = (await setup.childState())!;
+      const turn = state.conversation.turns[0];
+      expect(turn.actions.map((action) => [action.tool, action.ok])).toEqual([
+        ['create_shape', true],
+        ['notify_person', true],
+      ]);
+      expect(turn.actions[1].summary).toBe('Notified Tess: Your red square is on the canvas.');
+      // Everyone following the chat sees who was told what.
+      expect(setup.chat.actions.map((action) => action.tool)).toContain('notify_person');
+      // The agent was told that Tess cannot see what it does.
+      expect(JSON.stringify(calls()[1].prompt)).toContain('not on the canvas right now: Tess');
+      // How to reach her browser stays with the agent, out of the chat everyone reads.
+      expect(turn.user).toEqual({ clientId: tessWithDevice.clientId, name: 'Tess' });
+      // The model is told the outcome.
+      expect(JSON.stringify(calls()[2].prompt)).toContain('Notified Tess');
+    } finally {
+      await setup.stop();
+    }
+  });
+
+  it.skipIf(!liveModel)('notifies the person who gave it a job once it is done, when they have left the canvas (real model)', async () => {
+    const setup = await canvasWithAgent(
+      gateway(DEFAULT_MODEL),
+      'Draw one red square near you. I am closing the canvas now, so let me know when it is done.',
+      [],
+      undefined,
+      tessWithDevice,
+    );
+    try {
+      await setup.turnsDone(1);
+      const turn = (await setup.childState())!.conversation.turns[0];
+      const notified = turn.actions.filter((action) => action.tool === 'notify_person');
+      expect(notified).toHaveLength(1);
+      expect(notified[0]).toMatchObject({ ok: true });
+      expect(notified[0].summary).toMatch(/^Notified Tess: /);
+      expect(parseCanvas(await setup.object.get()).shapes.length).toBeGreaterThan(0);
+    } finally {
+      await setup.stop();
+    }
+  });
+
+  it.skipIf(liveModel)('does not send a push notification to someone who is on the canvas, or cannot be reached', async () => {
+    const { model, calls } = scriptedModel([
+      ...notifyScript(),
+      // Omar asks next. He has left the canvas, and never turned notifications on.
+      { text: 'Telling Omar. ', toolCalls: [{ toolName: 'notify_person', input: { name: 'Omar', message: 'Done.' } }] },
+      { text: 'I could not reach Omar.' },
+      { text: '{"watch": false, "goal": ""}' },
+    ]);
+    // Tess is in the canvas's space, as her browser would be with the canvas open.
+    const tess = createRealtimeClient({ key: ablyApiKey, clientId: tessWithDevice.clientId });
+    const setup = await canvasWithAgent(model, 'Draw a red square and tell me when it is done.', [], undefined, tessWithDevice);
+    try {
+      await tess.channels
+        .get(`${setup.canvasChannelName}::$space`)
+        .presence.enter({ profileUpdate: { id: randomUUID(), current: { name: 'Tess' } } });
+      await setup.turnsDone(1);
+      const first = (await setup.childState())!.conversation.turns[0];
+      expect(first.actions[1]).toMatchObject({ tool: 'notify_person', ok: true, summary: 'Tess is on the canvas, so no notification was sent' });
+
+      await env.client.workflow.getHandle(agentWorkflowId(setup.canvasId, 'ag3nt001')).signal('prompt', {
+        id: randomUUID(),
+        text: 'Tell me when you are done.',
+        target: { type: 'canvas' },
+        user: { clientId: 'user-omar00000001', name: 'Omar' },
+      } satisfies PromptInput);
+      await setup.turnsDone(2);
+      const second = (await setup.childState())!.conversation.turns[1];
+      expect(second.actions[0]).toMatchObject({ tool: 'notify_person', ok: false });
+      expect(second.actions[0].summary).toContain('has not turned on notifications');
+      // By then the agent knew Tess was there and Omar was not.
+      const system = JSON.stringify(calls()[4].prompt);
+      expect(system).toContain('People on the canvas right now: Tess');
+      expect(system).toContain('not on the canvas right now: Omar');
+    } finally {
+      tess.close();
+      await setup.stop();
+    }
+  });
 
   const blueTriangle: Shape = { ...seedShape, id: 'tri00001', kind: 'triangle', x: 500, y: 100, width: 140, height: 120 };
   const redSquare: Shape = { ...seedShape, id: 'sqr00001', x: 800, y: 300, color: RED };

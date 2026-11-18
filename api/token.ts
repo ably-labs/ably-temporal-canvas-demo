@@ -20,7 +20,8 @@ export async function GET(request: Request): Promise<Response> {
   const tokenRequest = await ably.auth.createTokenRequest({
     clientId,
     capability: {
-      [channels]: ['subscribe', 'history', 'publish', 'presence', 'object-subscribe', 'object-publish'],
+      // `push-subscribe` lets the browser register itself as a device for push notifications.
+      [channels]: ['subscribe', 'history', 'publish', 'presence', 'object-subscribe', 'object-publish', 'push-subscribe'],
     },
   });
   return Response.json(tokenRequest, { headers: { 'cache-control': 'no-store' } });

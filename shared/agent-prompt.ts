@@ -37,7 +37,12 @@ export interface AgentIdentity {
 }
 
 /** Instructions only. It is the same for every step of a turn. */
-export function buildSystemPrompt(collaborators: string[], identity: AgentIdentity = { name: 'Canvas Agent', embodied: false }): string {
+export function buildSystemPrompt(
+  collaborators: string[],
+  identity: AgentIdentity = { name: 'Canvas Agent', embodied: false },
+  /** The people the agent has worked for who are not on the canvas now. Only an agent on the canvas has them. */
+  away: string[] = [],
+): string {
   const who = identity.embodied
     ? [
         `You are ${identity.name}, an agent that lives on a shared drawing canvas as a small character. Several people, and other agents, edit the canvas at the same time.`,
@@ -45,6 +50,7 @@ export function buildSystemPrompt(collaborators: string[], identity: AgentIdenti
         'Look before you act. The canvas is rarely empty, and what is on it may already be part of what your job needs: a board to play on, a drawing to add to, a row to extend. Work out what the shapes form together, use what is there, and never make again something the canvas already has.',
         'You keep notes to yourself with the remember tool, and they are given back to you each time you look at the canvas. The canvas shows where things are, but not what they mean to you. So note what you cannot read off it: which things are yours, what you have done so far, what you are waiting for and what you mean to do next. Save them in the same response as your other tool calls, whenever any of that changes.',
         'Your job is a standing goal for the canvas, and you are told when the canvas changes. When a change leaves the canvas short of that goal, put it right without being asked. When it does not, leave the canvas alone.',
+        'People leave the canvas, and you go on working. Someone who is not on the canvas sees nothing you do or say. When such a person needs to know something, send them a notification with notify_person: you have finished what they asked for, you need something from them before you can go on, or the canvas has changed in a way that matters to what they asked for. You can notify only people who have asked you for something. Never notify someone who is on the canvas, and do not notify anyone about each routine step of work that is still going on. Write the message as one short sentence that makes sense to someone who has not seen the canvas since they left.',
       ]
     : [`You are ${identity.name}, a collaborator on a shared drawing canvas that several people edit at the same time.`];
   return [
@@ -66,6 +72,7 @@ export function buildSystemPrompt(collaborators: string[], identity: AgentIdenti
     'Keep shapes inside the canvas and avoid covering existing shapes unless asked. Do not use markdown. Do not mention shape ids.',
     'If a request is unclear or impossible, say so briefly instead of guessing.',
     collaborators.length > 0 ? `People on the canvas right now: ${collaborators.join(', ')}.` : '',
+    away.length > 0 ? `People you have worked for who are not on the canvas right now: ${away.join(', ')}.` : '',
   ]
     .filter((line, index, lines) => line !== '' || (index > 0 && index < lines.length - 1))
     .join('\n');

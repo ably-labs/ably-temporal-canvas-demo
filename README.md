@@ -43,6 +43,11 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
 - **Agents keep notes.** An agent notes what the canvas does not show: which pieces are its own, what
   it has done, what it is waiting for. The notes are shown at the top of its chat, and it reads them
   every time it looks at the canvas again.
+- **Agents notify people who have left.** Press the bell in the header to turn notifications on for
+  your browser. An agent you have asked for something can then send you a push notification once
+  you have closed the canvas: when your job is done, when it needs something from you, or when the
+  canvas changes in a way that matters to what you asked. Pressing the notification opens the canvas
+  on that agent's chat. While you are on the canvas you get none: you can see what the agent does.
 - **Agents answer each other.** An agent hears about every change to the shapes, whoever made it, so
   two agents can play a game against each other or pass work between them, for as long as it takes.
   Nothing stops two agents from undoing each other for ever: remove one if that happens.
@@ -63,6 +68,7 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
 | Agent edits to the canvas | The [Ably Temporal plugin](https://ably.com/docs/pub-sub/temporal). The workflow calls `channel.object.publish()` and each call runs as an idempotent activity. |
 | Conversation history | The canvas's workflow stores each turn and the serial of the last persisted message. Browsers load it, then [rewind the channel](https://ably.com/docs/ai-transport/conversation/history) to that serial for live content. |
 | Streamed agent text | [Ably AI Transport](https://ably.com/docs/ai-transport) with the Vercel adaptor, published from an activity through the [realtime channel pool](https://ably.com/docs/pub-sub/channel-pool). |
+| Notifications from agents | [Ably push notifications](https://ably.com/docs/push). The browser registers itself as a device with `push.activate()` and a service worker. The workflow reads the Spaces presence set and calls `push.admin.publish()`, both through the Temporal plugin. |
 | Model calls | [Vercel AI SDK](https://ai-sdk.dev) `streamText`, through the Vercel AI Gateway. |
 | Web app | React, Vite, Tailwind. API functions in `api/` run on Vercel. |
 
@@ -154,6 +160,32 @@ the positions of nine pieces, afresh each time, goes wrong. So an agent on the c
 `remember` tool: it saves notes to itself ("I am X. I have played the centre and a corner. I am
 waiting for O."), which replace its earlier ones. The workflow keeps them, writes them to the agent's
 sprite for people to read, and gives them back with every check and every turn.
+
+### Notifying someone who has left
+
+An agent goes on working after the person who gave it its job has closed the canvas. So an agent on
+the canvas has a `notify_person` tool, which takes a name and a short message.
+
+1. **The browser registers for push.** The bell in the header calls `client.push.activate()`. That
+   registers `public/push-worker.js` as a service worker, asks for permission, and registers the
+   browser with Ably as a device. The token from `/api/token` carries `push-subscribe` for this.
+   The browser keeps its device id, and sends it with every request it makes to an agent.
+2. **The agent's workflow remembers who asked.** For each person who has asked it for something it
+   keeps their client id, their name and their device id. The device id stays in workflow state: the
+   stored chat, which every browser loads, holds the name and client id only.
+3. **The agent is told who has left.** Each turn, the workflow reads the presence set of the canvas's
+   space over REST. The system prompt lists who is on the canvas, and which of the people the agent
+   has worked for are not.
+4. **The workflow decides whether to send.** When the model calls `notify_person`, the workflow
+   reads presence again. If the person is there, nothing is sent, and the model is told so. If they
+   are not, the workflow calls `push.admin.publish({ deviceId }, …)`. Both calls go through the
+   Temporal plugin, so they are activities. The chat shows the outcome as an action.
+5. **The service worker shows it.** It shows the notification, and on a press opens
+   `/?canvas=<id>&agent=<id>`, which opens that agent's chat.
+
+A notification is addressed to a device and not to a client id, because this demo has no login: each
+tab picks its own client id, while a browser has one device registration. With real accounts, give a
+person the same client id everywhere and publish to `{ clientId }`, which reaches all their devices.
 
 ## Choosing a model
 
@@ -317,6 +349,7 @@ api/        Vercel functions: token signing, prompts, agents and models -> workf
 dev/        Vite plugin that serves api/ during local development
 server/     Environment helpers for the worker and the functions
 shared/     Canvas model, tool-call planning, prompts, naming. Pure, used by browser, workflow and tests
+public/     The service worker that shows push notifications
 src/        React app
 worker/     Temporal worker: workflows, activities, model tools, the canvas watcher
 tests/      Unit and integration tests
@@ -332,6 +365,12 @@ tests/      Unit and integration tests
   replay with newer code: terminate it, and the next prompt starts a fresh one.
 - LiveObjects is the only copy of a canvas. It expires after the channel's object retention period
   with no update. A real app keeps a durable copy in its own database.
+- Ably accepts a notification for a device it does not know, so "Notified" in an agent's chat means
+  Ably took the notification, not that the browser showed it. Delivery failures are on Ably's
+  `[meta]log:push` channel.
+- Notifications reach the browser that asked. A second browser of the same person is a different
+  person to this demo. A browser that turns notifications off is still known to an agent until its
+  next request to that agent.
 - Each agent on a canvas holds one activity open for as long as it is there, and the worker one
   more realtime connection for all of them.
 - Every change to the shapes costs one short model call for each agent on the canvas that is keeping

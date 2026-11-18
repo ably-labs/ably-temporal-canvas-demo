@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { type ChannelOptions, createClient, type PubSubClient } from '@ably/pubsub-device';
 import { LiveObjects } from '@ably/pubsub-device/liveobjects';
+import { Push } from '@ably/pubsub-device/push';
 import { ChannelProvider, PubSubClientProvider } from '@ably/pubsub-device/react';
 import { createSpacesClient, type SpacesClient } from '@ably/spaces';
 import { SpaceProvider, SpacesClientProvider } from '@ably/spaces/react';
@@ -33,7 +34,9 @@ export function App() {
     const ably = createClient({
       authUrl: '/api/token',
       authParams: { clientId: identity.clientId },
-      plugins: { LiveObjects },
+      plugins: { LiveObjects, Push },
+      // Shows the notifications agents send. It is registered when someone turns notifications on.
+      pushServiceWorkerUrl: '/push-worker.js',
     });
     setClients({ ably, spaces: createSpacesClient(ably) });
     return () => ably.close();

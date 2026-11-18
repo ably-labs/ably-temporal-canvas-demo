@@ -52,7 +52,7 @@ export interface StreamStepInput {
   allowTools: boolean;
   /** The model chosen for this agent. Unset, the worker's default is used. */
   modelId?: string;
-  /** Whether the agent keeps notes, and so has the tool to write them. Agents on the canvas do. */
+  /** Whether the agent is on the canvas, and so has the tools to keep notes and to notify people. */
   keepsNotes?: boolean;
 }
 

@@ -87,11 +87,13 @@ import {
   TURN_MESSAGE_NAME,
 } from '../shared/config.js';
 import { newerSerial, replyText, snapshotConversation, trimTurns } from '../shared/conversation.js';
+import { buildNotification, findPerson, peopleAway, type Person, rememberPerson } from '../shared/people.js';
 import {
   type ActionEvent,
   CANVAS_OBSERVER,
   type NewAgent,
   type PromptInput,
+  type PromptUser,
   type StoredConversation,
   type StoredTurn,
   type TurnEvent,
@@ -100,6 +102,8 @@ import type { CanvasActivities, StepToolCall } from './activities.js';
 
 /** The tool an agent keeps its notes with. It matches `REMEMBER_TOOL` in `tools.ts`, which a workflow cannot import. */
 const REMEMBER_TOOL = 'remember';
+/** The tool an agent sends a push notification with. It matches `NOTIFY_TOOL` in `tools.ts`. */
+const NOTIFY_TOOL = 'notify_person';
 const MAX_NOTES_LENGTH = 800;
 
 /** An agent on the canvas, as the canvas's workflow remembers it. */
@@ -158,6 +162,8 @@ export interface AgentWorkflowInput {
   model?: string;
   /** The agent's notes to itself about its own state. */
   notes?: string;
+  /** The people who have asked the agent for something, and how to reach them off the canvas. */
+  people?: Person[];
 }
 
 export interface AgentWorkflowState {
@@ -358,6 +364,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
   let goal = input.goal;
   let model = input.model;
   let notes = input.notes ?? '';
+  let people = [...(input.people ?? [])];
   /** Whether the canvas has changed since the agent last looked. */
   const canvas = { changed: false };
 
@@ -394,6 +401,14 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
       read: () => notes,
       write: (text) => {
         notes = text;
+      },
+    },
+    people: {
+      canvasId: input.canvasId,
+      agentId: input.agentId,
+      list: () => people,
+      remember: (user) => {
+        people = rememberPerson(people, user);
       },
     },
   };
@@ -527,7 +542,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
       // The next run starts its own watch.
       watching.cancel();
       await watch;
-      await continueAsNew<typeof agentWorkflow>({ ...input, conversation, pending: queue, lastSeen, goal, model, notes });
+      await continueAsNew<typeof agentWorkflow>({ ...input, conversation, pending: queue, lastSeen, goal, model, notes, people });
     }
   }
 }
@@ -545,6 +560,18 @@ interface TurnContext {
   modelId(): string | undefined;
   /** The agent's notes to itself. Only agents on the canvas keep them. */
   notes?: { read(): string; write(text: string): void };
+  /**
+   * The people who have asked the agent for something. Only agents on the canvas keep them: they
+   * go on working after people leave, and can send a push notification to someone who has.
+   */
+  people?: PeopleContext;
+}
+
+interface PeopleContext {
+  canvasId: string;
+  agentId: string;
+  list(): Person[];
+  remember(user: PromptUser): void;
 }
 
 interface TurnResult {
@@ -573,9 +600,12 @@ async function runTurn(
   const turnId = prompt.id;
   const canvasChannel = ably.channels.get(canvasChannelName);
   const earlier = modelHistory(conversation.turns);
+  // A request from a person: the agent can reach them later, when they have left the canvas.
+  if (!prompt.trigger) context.people?.remember(prompt.user);
   const turn: StoredTurn = {
     id: turnId,
-    user: prompt.user,
+    // How to reach the person's browser is the agent's to know, and not for the chat everyone reads.
+    user: { clientId: prompt.user.clientId, name: prompt.user.name },
     target: prompt.target,
     prompt: prompt.text,
     replies: [],
@@ -598,10 +628,12 @@ async function runTurn(
 
     let canvas = parseCanvas(await canvasChannel.object.get());
     turnResult.canvasAtStart = canvas;
-    const collaborators = await listCollaborators(canvasChannelName);
+    const present = (await listPresent(canvasChannelName)) ?? [];
+    const collaborators = [...new Set(present.map((member) => member.name))].sort();
+    const away = peopleAway(context.people?.list() ?? [], present.map((member) => member.clientId)).map((person) => person.name);
     // The system prompt holds instructions only. The canvas goes into the conversation, where each
     // snapshot has a place in time: before the agent's changes here, and after them further down.
-    const system = buildSystemPrompt(collaborators, context.identity);
+    const system = buildSystemPrompt(collaborators, context.identity, [...new Set(away)]);
 
     // An agent that has just been given its job looks at the canvas before it acts: it is asked
     // what the shapes form and what the job needs that is already there, and its answer goes with
@@ -657,6 +689,23 @@ async function runTurn(
             toolCallId: call.toolCallId,
             toolName: call.toolName,
             output: { type: 'text', value: 'Saved. You will be given these notes the next time you look at the canvas.' },
+          });
+          continue;
+        }
+        if (call.toolName === NOTIFY_TOOL && context.people) {
+          // A push notification to someone who has left the canvas. It changes no shape, but it is
+          // an action in the agent's chat, so everyone can see who was told what.
+          await updateActor(context, { status: 'working', statusText: 'Sending a notification' });
+          const outcome = await notifyPerson(context.people, context.identity.name, canvasChannelName, call);
+          const action: ActionEvent = { turnId, toolCallId: call.toolCallId, tool: call.toolName, ...outcome };
+          const actionSerial = await publishStatus<ActionEvent>(chatChannelName, ACTION_MESSAGE_NAME, action);
+          turn.actions.push(action);
+          persistedUpTo(actionSerial);
+          toolResults.push({
+            type: 'tool-result',
+            toolCallId: call.toolCallId,
+            toolName: call.toolName,
+            output: { type: outcome.ok ? 'text' : 'error-text', value: outcome.summary },
           });
           continue;
         }
@@ -829,21 +878,67 @@ async function publishStatus<T>(channelName: string, name: string, data: T): Pro
   }
 }
 
-/** The names of the people in the canvas's space, read from presence over REST. */
-async function listCollaborators(canvasChannelName: string): Promise<string[]> {
+/**
+ * The people in the canvas's space, read from presence over REST. Someone who closes the canvas
+ * leaves presence. Undefined when presence could not be read, which is not the same as nobody.
+ */
+async function listPresent(canvasChannelName: string): Promise<{ clientId: string; name: string }[] | undefined> {
   try {
-    const page = await statusAbly.channels.get(spaceChannelNameFor(canvasChannelName)).presence.get({ limit: 50 });
-    const names = new Set<string>();
-    for (const member of page.items) {
+    const page = await statusAbly.channels.get(spaceChannelNameFor(canvasChannelName)).presence.get({ limit: 100 });
+    return page.items.map((member) => {
       const name = (member.data as { profileUpdate?: { current?: { name?: unknown } } } | undefined)?.profileUpdate
         ?.current?.name;
-      names.add(typeof name === 'string' && name ? name : member.clientId);
-    }
-    return [...names].sort();
+      return { clientId: member.clientId, name: typeof name === 'string' && name ? name : member.clientId };
+    });
   } catch (error) {
     if (isCancellation(error)) throw error;
     log.warn('Presence check failed', { error: describeError(error) });
-    return [];
+    return undefined;
+  }
+}
+
+/**
+ * Sends a push notification to one of the people the agent has worked for, if they are no longer
+ * in the canvas's presence set. Someone who is still there can see the agent's work, so is not
+ * notified. The result is what the agent is told, and what its chat shows.
+ */
+async function notifyPerson(
+  people: PeopleContext,
+  agentName: string,
+  canvasChannelName: string,
+  call: StepToolCall,
+): Promise<{ ok: boolean; summary: string }> {
+  const input = (call.input ?? {}) as { name?: unknown; message?: unknown };
+  const name = String(input.name ?? '').trim();
+  const message = String(input.message ?? '').trim();
+  if (!message) return { ok: false, summary: 'A notification needs a message.' };
+  const person = findPerson(people.list(), name);
+  if (!person) {
+    const known = [...new Set(people.list().map((other) => other.name))];
+    return {
+      ok: false,
+      summary: `Nobody called "${name}" has asked you for anything, so they cannot be notified.${known.length > 0 ? ` You can notify: ${known.join(', ')}.` : ''}`,
+    };
+  }
+  // Read presence now, and not from the start of the turn: the person may have come or gone since.
+  // If presence cannot be read, send it: a notification too many is better than one that is missed.
+  const present = await listPresent(canvasChannelName);
+  if (present?.some((member) => member.clientId === person.clientId)) {
+    return { ok: true, summary: `${person.name} is on the canvas, so no notification was sent` };
+  }
+  if (!person.deviceId) {
+    return { ok: false, summary: `${person.name} has left the canvas and has not turned on notifications, so they could not be told.` };
+  }
+  try {
+    // A retried publish sends the notification again. The tag makes the second replace the first.
+    await ably.push.admin.publish(
+      { deviceId: person.deviceId },
+      buildNotification({ agentName, canvasId: people.canvasId, agentId: people.agentId, message, tag: call.toolCallId }),
+    );
+    return { ok: true, summary: `Notified ${person.name}: ${message}` };
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    return { ok: false, summary: `The notification to ${person.name} could not be sent: ${describeError(error)}` };
   }
 }
 
