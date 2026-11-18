@@ -53,3 +53,12 @@ body {
   transform-origin: center;
   animation: agent-blink 2.6s infinite;
 }
+
+/* On a touch screen, a field with text under 16px makes the browser zoom in when it gets focus. */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}

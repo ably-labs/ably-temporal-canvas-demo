@@ -53,7 +53,7 @@ export function Toolbar({ tool, onChange, color, onColor, canDelete, onDelete }:
       role="toolbar"
       aria-label="Canvas tools"
       data-testid="toolbar"
-      className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-md"
+      className="flex max-w-full flex-wrap items-center justify-center rounded-xl border border-slate-200 bg-white p-1 shadow-md sm:gap-1"
     >
       {TOOLS.map((definition) => (
         <ToolButton key={definition.tool} {...definition} active={tool === definition.tool} onClick={() => onChange(definition.tool)} />
@@ -67,7 +67,7 @@ export function Toolbar({ tool, onChange, color, onColor, canDelete, onDelete }:
         aria-label="Delete the selected shape (Delete)"
         title="Delete the selected shape — Delete"
         data-testid="delete-shape"
-        className="grid h-9 w-9 place-items-center rounded-lg text-slate-600 transition hover:bg-red-50 hover:text-red-700 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-600"
+        className="grid h-9 w-8 place-items-center rounded-lg text-slate-600 transition hover:bg-red-50 sm:w-9 hover:text-red-700 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-600"
       >
         <svg viewBox="0 0 22 22" className="h-5 w-5" aria-hidden="true">
           <path d="M4.5 6.5h13M9 6.5V4.5h4v2M6.5 6.5l.7 11h7.6l.7-11M9.3 9.5v5M12.7 9.5v5" {...stroke} />
@@ -81,21 +81,22 @@ export function Toolbar({ tool, onChange, color, onColor, canDelete, onDelete }:
         aria-label="Ask AI (A)"
         title="Ask AI: click a shape or an empty spot — A"
         data-testid="tool-ai"
-        className={`relative flex h-9 items-center gap-1.5 rounded-lg px-3 text-sm font-medium transition ${
+        className={`relative flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition sm:px-3 ${
           tool === 'ai'
             ? 'bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white shadow-sm'
             : 'text-violet-700 hover:bg-violet-50'
         }`}
       >
         <SparkleIcon className="h-4 w-4" />
-        Ask AI
-        <kbd className={`ml-0.5 text-[10px] font-normal ${tool === 'ai' ? 'text-violet-100' : 'text-violet-400'}`}>A</kbd>
+        {/* A narrow toolbar keeps the icon alone. The button's label still names it. */}
+        <span className="hidden sm:inline">Ask AI</span>
+        <kbd className={`ml-0.5 hidden text-[10px] font-normal sm:inline ${tool === 'ai' ? 'text-violet-100' : 'text-violet-400'}`}>A</kbd>
       </button>
     </div>
   );
 }
 
-const Divider = () => <span className="mx-1 h-6 w-px bg-slate-200" aria-hidden="true" />;
+const Divider = () => <span className="mx-1 hidden h-6 w-px bg-slate-200 sm:block" aria-hidden="true" />;
 
 function ToolButton({ tool, label, shortcut, icon, active, onClick }: ToolDefinition & { active: boolean; onClick(): void }) {
   return (
@@ -106,14 +107,15 @@ function ToolButton({ tool, label, shortcut, icon, active, onClick }: ToolDefini
       aria-label={`${label} (${shortcut})`}
       title={`${label} — ${shortcut}`}
       data-testid={`tool-${tool}`}
-      className={`relative grid h-9 w-9 place-items-center rounded-lg transition ${
+      className={`relative grid h-9 w-8 place-items-center rounded-lg transition sm:w-9 ${
         active ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-100'
       }`}
     >
       <svg viewBox="0 0 22 22" className="h-5 w-5" aria-hidden="true">
         {icon}
       </svg>
-      <kbd className={`absolute right-1 bottom-0.5 text-[9px] leading-none ${active ? 'text-slate-300' : 'text-slate-400'}`}>
+      {/* Shortcut hints are for keyboards, so a narrow toolbar leaves them out. */}
+      <kbd className={`absolute right-1 bottom-0.5 hidden text-[9px] leading-none sm:block ${active ? 'text-slate-300' : 'text-slate-400'}`}>
         {shortcut}
       </kbd>
     </button>
@@ -150,7 +152,7 @@ function ColorPicker({ color, onColor }: { color: string; onColor(color: string)
         title="Colour"
         data-testid="color-button"
         data-color={color}
-        className={`grid h-9 w-9 place-items-center rounded-lg transition hover:bg-slate-100 ${open ? 'bg-slate-100' : ''}`}
+        className={`grid h-9 w-8 place-items-center rounded-lg transition hover:bg-slate-100 sm:w-9 ${open ? 'bg-slate-100' : ''}`}
       >
         <span className="h-5 w-5 rounded-full border border-black/15 shadow-inner" style={{ backgroundColor: color }} />
       </button>
@@ -173,7 +175,7 @@ function ColorPicker({ color, onColor }: { color: string; onColor(color: string)
               aria-pressed={color === option}
               data-testid="swatch"
               data-color={option}
-              className={`h-6 w-6 rounded-full border border-black/10 transition hover:scale-110 ${
+              className={`h-8 w-8 rounded-full border border-black/10 transition hover:scale-110 sm:h-6 sm:w-6 ${
                 color === option ? 'ring-2 ring-violet-500 ring-offset-1' : ''
               }`}
               style={{ backgroundColor: option }}

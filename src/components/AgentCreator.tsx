@@ -4,6 +4,7 @@
  */
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from '../../shared/canvas';
+import { COMPACT_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { SparkleIcon } from './AvatarStack';
 import { DEFAULT_MODEL_ID, ModelPicker } from './ModelPicker';
 
@@ -33,6 +34,9 @@ export function AgentCreator({ point, scale, defaultName, onAdd, onClose }: Prop
     jobField.current?.focus();
   }, []);
 
+  // In a small window the canvas is smaller than this form, so the form sits along the bottom of the window.
+  const compact = useMediaQuery(COMPACT_QUERY);
+
   // Sit beside the point, so the agent's preview stays visible, and stay inside the frame.
   const left = Math.min(Math.max(point.x * scale + 44, 8), Math.max(8, CANVAS_WIDTH * scale - WIDTH - 8));
   const top = Math.min(Math.max(point.y * scale - 60, 8), Math.max(8, CANVAS_HEIGHT * scale - HEIGHT_ESTIMATE - 8));
@@ -46,8 +50,10 @@ export function AgentCreator({ point, scale, defaultName, onAdd, onClose }: Prop
     <form
       data-testid="agent-creator"
       onSubmit={submit}
-      className="absolute z-20 rounded-xl border border-violet-200 bg-white p-3 shadow-xl ring-1 ring-violet-100"
-      style={{ left, top, width: WIDTH }}
+      className={`z-20 rounded-xl border border-violet-200 bg-white p-3 shadow-xl ring-1 ring-violet-100 ${
+        compact ? 'fixed inset-x-2 bottom-2 mx-auto max-h-[calc(100dvh-1rem)] max-w-md overflow-y-auto' : 'absolute'
+      }`}
+      style={compact ? undefined : { left, top, width: WIDTH }}
       onPointerDown={(event) => event.stopPropagation()}
     >
       <div className="mb-2 flex items-center justify-between">

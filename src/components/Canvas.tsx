@@ -21,6 +21,7 @@ import { boundsBetween, clampGroupDelta, shapesInBounds, toggleSelected } from '
 import { AgentCreator } from './AgentCreator';
 import { AgentSprite } from './AgentSprite';
 import { type Bounds, type Corner, cornerPoint, CORNERS, isCorner, resizeFromCorner } from '../lib/resize';
+import { TOUCH_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
 import { CursorLayer, useLiveCursors } from './Cursors';
 import { ShapeView } from './ShapeView';
 import { TextEditor } from './TextEditor';
@@ -88,8 +89,9 @@ interface Draft {
 
 const DRAG_THRESHOLD = 3;
 const DOUBLE_PRESS_MS = 400;
-/** The size of a resize handle, in screen pixels. */
+/** The size of a resize handle, in screen pixels. A finger needs a bigger one than a mouse. */
 const HANDLE_SIZE = 10;
+const TOUCH_HANDLE_SIZE = 22;
 const HANDLE_CURSOR: Record<Corner, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' };
 const WRITE_INTERVAL_MS = 40;
 /** A press that moves less than this places a shape of the default size instead of drawing one. */
@@ -142,6 +144,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
   /** The last press on a shape, to tell a double press from two single ones. */
   const lastPress = useRef({ shapeId: '', at: 0 });
   const { cursors, setCursor } = useLiveCursors(identity);
+  const touch = useMediaQuery(TOUCH_QUERY);
 
   // The frame keeps the canvas's aspect ratio, so one scale maps canvas units to pixels.
   useEffect(() => {
@@ -484,7 +487,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
     : 'default';
   // Handles and outlines keep their on-screen size whatever the canvas is scaled to.
   const pixel = 1 / Math.max(scale, 0.01);
-  const handleSize = HANDLE_SIZE * pixel;
+  const handleSize = (touch ? TOUCH_HANDLE_SIZE : HANDLE_SIZE) * pixel;
   const handleShape = tool === 'select' && singleShape && !drag?.moved && editingId !== singleShape.id ? positioned(singleShape) : undefined;
   const marqueeBounds = marquee ? boundsBetween(marquee.start, marquee.end) : undefined;
   const draftShape: Shape | null =
@@ -493,7 +496,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
       : null;
 
   return (
-    <div className="flex h-full w-full flex-col items-center gap-3">
+    <div className="flex h-full w-full flex-col items-center gap-2 sm:gap-3">
       <Toolbar
         tool={tool}
         onChange={chooseTool}
@@ -503,11 +506,12 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
         onDelete={deleteSelected}
       />
 
-      <div className="flex min-h-0 w-full flex-1 items-center justify-center">
+      {/* The frame is as big as fits the space left, whichever of width and height runs out first. */}
+      <div className="flex min-h-0 w-full flex-1 items-center justify-center [container-type:size] portrait:items-start">
         <div
           ref={frameRef}
-          className="relative max-h-full w-full overflow-visible rounded-xl shadow-lg ring-1 ring-slate-300"
-          style={{ aspectRatio: `${CANVAS_WIDTH} / ${CANVAS_HEIGHT}`, maxWidth: `calc((100vh - 11rem) * ${CANVAS_WIDTH / CANVAS_HEIGHT})` }}
+          className="relative shrink-0 overflow-visible rounded-xl shadow-lg ring-1 ring-slate-300"
+          style={{ aspectRatio: `${CANVAS_WIDTH} / ${CANVAS_HEIGHT}`, width: `min(100cqw, 100cqh * ${CANVAS_WIDTH / CANVAS_HEIGHT})` }}
         >
           <svg
             ref={svgRef}
@@ -634,7 +638,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
           )}
 
           {ready && canvas.shapes.length === 0 && agents.length === 0 && !draft && !newAgentAt && (
-            <div className="pointer-events-none absolute inset-0 grid place-items-center text-center text-sm text-slate-400">
+            <div className="pointer-events-none absolute inset-0 grid place-items-center px-4 text-center text-xs text-slate-400 sm:text-sm">
               <p>
                 The canvas is empty.
                 <br />
@@ -644,7 +648,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
           )}
 
           {tool === 'ai' && !newAgentAt && ready && (
-            <p className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-violet-600/90 px-3 py-1 text-xs text-white shadow">
+            <p className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full whitespace-nowrap bg-violet-600/90 px-3 py-1 text-xs text-white shadow">
               Click where the new agent should stand
             </p>
           )}

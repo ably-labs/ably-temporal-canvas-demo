@@ -78,7 +78,7 @@ export function AvatarStack({ selfClientId, agents, onOpenAgent }: Props) {
           </li>
         )}
       </ul>
-      <span className="text-xs text-slate-500">
+      <span className="hidden text-xs whitespace-nowrap text-slate-500 sm:inline">
         {people.length === 0 ? 'Connecting…' : `${people.length + agents.length} here`}
       </span>
     </div>
