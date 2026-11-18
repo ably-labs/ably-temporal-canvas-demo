@@ -41,7 +41,7 @@
   "scripts": {
     "dev": "concurrently -k -n temporal,worker,web -c magenta,yellow,cyan \"pnpm dev:temporal\" \"pnpm dev:worker\" \"pnpm dev:web\"",
     "dev:temporal": "temporal server start-dev --db-filename .data/temporal.db --log-level warn",
-    "dev:worker": "tsx watch worker/worker.ts",
+    "dev:worker": "tsx watch --include \"worker/**/*.ts\" --include \"shared/**/*.ts\" --include \"server/**/*.ts\" worker/worker.ts",
     "dev:web": "vite",
     "worker": "tsx worker/worker.ts",
     "build": "vite build",
