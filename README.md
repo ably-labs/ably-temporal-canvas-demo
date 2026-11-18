@@ -323,7 +323,7 @@ Names are lower-cased, and anything other than letters and digits becomes a hyph
 | `AI_GATEWAY_API_KEY` | Vercel AI Gateway key, for the model. |
 | `CHANNEL_NAMESPACE` | Channel name template containing `{workflowId}`. Its namespace needs the **Message annotations, updates, deletes, and appends** channel rule, which AI Transport requires. |
 | `CANVAS_NAME` | Optional. The canvas to open when the URL names none. Defaults to `main`. |
-| `AGENT_MODEL` | Optional. The model an agent uses until someone picks another. It must be an Anthropic model on the AI Gateway. Defaults to `anthropic/claude-sonnet-4.5`. |
+| `AGENT_MODEL` | Optional. The model an agent uses until someone picks another. It must be an Anthropic model on the AI Gateway. Defaults to `anthropic/claude-sonnet-5.5`. |
 | `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_API_KEY` | Optional. Unset means the local dev server. |
 
 ## Tests

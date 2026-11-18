@@ -25,7 +25,7 @@ export function ModelPicker({ value, onChange, label, testId = 'model-picker' }:
     >
       {CHOICES.map((model) => (
         <option key={model.id} value={model.id}>
-          {model.label} · {model.hint}
+          {model.label}
         </option>
       ))}
     </select>

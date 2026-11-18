@@ -6,20 +6,18 @@
 export interface AgentModel {
   id: string;
   label: string;
-  /** What the model is good for, in a few words. */
-  hint: string;
 }
 
+/** The newest model of each class. */
 export const AGENT_MODELS: readonly AgentModel[] = [
-  { id: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5', hint: 'Fastest' },
-  { id: 'anthropic/claude-sonnet-4.5', label: 'Claude Sonnet 4.5', hint: 'Balanced' },
-  { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5', hint: 'Balanced, newer' },
-  { id: 'anthropic/claude-opus-5.5', label: 'Claude Opus 5.5', hint: 'More capable' },
-  { id: 'anthropic/claude-fable-5.2', label: 'Claude Fable 5.2', hint: 'Most capable' },
+  { id: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5' },
+  { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5' },
+  { id: 'anthropic/claude-opus-5.5', label: 'Claude Opus 5.5' },
+  { id: 'anthropic/claude-fable-5.2', label: 'Claude Fable 5.2' },
 ];
 
 /** The model an agent uses when nobody has chosen one and AGENT_MODEL is not set. */
-export const DEFAULT_MODEL = 'anthropic/claude-sonnet-4.5';
+export const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5';
 
 const ANTHROPIC_MODEL = /^anthropic\/claude-[a-z0-9.-]+$/;
 
@@ -43,7 +41,7 @@ export function resolveModelId(requested: unknown, configuredDefault?: string): 
 export function modelChoices(configuredDefault?: string): AgentModel[] {
   const fallback = resolveModelId(undefined, configuredDefault);
   if (AGENT_MODELS.some((model) => model.id === fallback)) return [...AGENT_MODELS];
-  return [{ id: fallback, label: fallback.replace(/^anthropic\//, ''), hint: 'Configured default' }, ...AGENT_MODELS];
+  return [{ id: fallback, label: fallback.replace(/^anthropic\//, '') }, ...AGENT_MODELS];
 }
 
 export function modelLabel(id: string): string {

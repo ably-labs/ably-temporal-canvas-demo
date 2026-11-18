@@ -34,7 +34,7 @@ describe('agent models', () => {
   it('lists the choices for a picker, with a configured default that is not on the list first', () => {
     expect(modelChoices().map((model) => model.id)).toEqual(AGENT_MODELS.map((model) => model.id));
     const withCustom = modelChoices('anthropic/claude-opus-4.8');
-    expect(withCustom[0]).toEqual({ id: 'anthropic/claude-opus-4.8', label: 'claude-opus-4.8', hint: 'Configured default' });
+    expect(withCustom[0]).toEqual({ id: 'anthropic/claude-opus-4.8', label: 'claude-opus-4.8' });
     expect(withCustom).toHaveLength(AGENT_MODELS.length + 1);
   });
 
