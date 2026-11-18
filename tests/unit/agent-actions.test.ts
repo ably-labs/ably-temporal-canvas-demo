@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { type ActionPlan, affectedShape, applyPlan, planToolCall, shapeEntries } from '../../shared/agent-actions';
+import {
+  type ActionPlan,
+  affectedShape,
+  applyPlan,
+  describeActivity,
+  planToolCall,
+  shapeEntries,
+  targetShape,
+} from '../../shared/agent-actions';
 import { CANVAS_HEIGHT, CANVAS_WIDTH, type CanvasSnapshot, type Shape } from '../../shared/canvas';
 
 const shape = (overrides: Partial<Shape> = {}): Shape => ({
@@ -145,6 +153,46 @@ describe('applyPlan', () => {
   it('leaves the snapshot alone for a plan that failed', () => {
     const snapshot = canvas(shape());
     expect(applyPlan(snapshot, { type: 'error', message: 'no' })).toBe(snapshot);
+  });
+});
+
+describe('describeActivity', () => {
+  const activity = (toolName: string, input: unknown, snapshot = canvas(shape())) => {
+    const call = { toolCallId: 'call-1', toolName, input };
+    return describeActivity(call, planToolCall(call, snapshot, context), snapshot);
+  };
+
+  it('says what the agent is doing, for the status under its sprite', () => {
+    expect(activity('create_shape', { kind: 'ellipse', x: 0, y: 0, width: 50, height: 50, color: '#22c55e' })).toBe('Drawing an ellipse');
+    expect(activity('create_shape', { kind: 'note', x: 0, y: 0, width: 50, height: 50, color: '#22c55e' })).toBe('Drawing a note');
+    expect(activity('create_shape', { kind: 'text', x: 0, y: 0, width: 90, height: 40, color: '#22c55e', text: 'Hi' })).toBe('Writing text');
+    expect(activity('create_line', { x1: 0, y1: 0, x2: 50, y2: 50, color: '#22c55e' })).toBe('Drawing a line');
+    expect(activity('update_shape', { id: 'a1', color: '#ef4444' })).toBe('Recolouring the rectangle');
+    expect(activity('update_shape', { id: 'a1', x: 300, y: 20 })).toBe('Moving the rectangle');
+    expect(activity('update_shape', { id: 'a1', width: 300 })).toBe('Resizing the rectangle');
+    expect(activity('update_shape', { id: 'a1', color: '#ef4444', text: 'Hi' })).toBe('Changing the rectangle');
+    expect(activity('delete_shape', { id: 'a1' })).toBe('Deleting the rectangle');
+    expect(activity('set_background', { color: '#0f172a' })).toBe('Painting the background');
+  });
+
+  it('says it is rethinking when the call cannot be applied', () => {
+    expect(activity('delete_shape', { id: 'nope' })).toBe('Rethinking');
+  });
+});
+
+describe('targetShape', () => {
+  it('is the shape an agent walks to: the one it changes or deletes, or the one it is about to draw', () => {
+    const before = canvas(shape());
+    expect(targetShape(plan('update_shape', { id: 'a1', color: '#ef4444' }), before)).toMatchObject({ id: 'a1', x: 100 });
+    expect(targetShape(plan('delete_shape', { id: 'a1' }), before)).toMatchObject({ id: 'a1' });
+    const create = plan('create_shape', { kind: 'note', x: 10, y: 10, width: 100, height: 100, color: '#eab308' });
+    expect(targetShape(create, before)).toMatchObject({ id: 'new1', kind: 'note' });
+  });
+
+  it('is nothing for the background or a call that cannot be applied', () => {
+    const before = canvas(shape());
+    expect(targetShape(plan('set_background', { color: '#0f172a' }), before)).toBeUndefined();
+    expect(targetShape(plan('delete_shape', { id: 'nope' }), before)).toBeUndefined();
   });
 });
 

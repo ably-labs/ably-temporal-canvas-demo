@@ -28,3 +28,28 @@ body {
 .stream-caret {
   animation: caret-blink 1s steps(1) infinite;
 }
+
+/* An agent that is thinking or working bobs on the spot, and blinks. */
+@keyframes agent-bob {
+  50% {
+    transform: translateY(-3px);
+  }
+}
+.agent-bob {
+  animation: agent-bob 700ms ease-in-out infinite;
+}
+@keyframes agent-blink {
+  0%,
+  92%,
+  100% {
+    transform: scaleY(1);
+  }
+  96% {
+    transform: scaleY(0.1);
+  }
+}
+.agent-blink {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: agent-blink 2.6s infinite;
+}

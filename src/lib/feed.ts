@@ -17,10 +17,12 @@ export interface Turn {
   actions: ActionEvent[];
   status: 'pending' | 'running' | 'completed' | 'failed';
   error?: string;
+  /** The agent started this turn itself, on a change to the canvas. `prompt` says what it noticed. */
+  trigger?: 'change';
 }
 
 export type FeedAction =
-  | { type: 'prompt'; id: string; text: string; user?: PromptUser; target?: PromptTarget }
+  | { type: 'prompt'; id: string; text: string; user?: PromptUser; target?: PromptTarget; trigger?: 'change' }
   | { type: 'step'; turnId: string; step: number; text: string }
   | { type: 'action'; event: ActionEvent }
   | { type: 'turn'; event: TurnEvent };
@@ -64,6 +66,7 @@ export function feedFromStored(conversation: StoredConversation): FeedState {
       actions: stored.actions,
       status: stored.status,
       error: stored.error,
+      trigger: stored.trigger,
     };
   }
   return state;
@@ -79,7 +82,13 @@ export function reduceFeed(state: FeedState, action: FeedAction): FeedState {
 
   switch (action.type) {
     case 'prompt':
-      next = { ...turn, prompt: action.text, user: action.user ?? turn.user, target: action.target ?? turn.target };
+      next = {
+        ...turn,
+        prompt: action.text,
+        user: action.user ?? turn.user,
+        target: action.target ?? turn.target,
+        trigger: action.trigger ?? turn.trigger,
+      };
       break;
     case 'step': {
       // A step that restarts streams from empty. Never let that blank out a finished turn.

@@ -49,6 +49,29 @@ export interface Point {
 
 export const LINE_THICKNESS = 4;
 
+export const AGENT_KEY_PREFIX = 'agent_';
+/** The size of an agent's sprite, in canvas units. An agent's x and y are its centre. */
+export const AGENT_SIZE = 56;
+
+export type AgentStatus = 'idle' | 'thinking' | 'working';
+
+/**
+ * An agent as an actor on the canvas, stored in LiveObjects under `agent_<id>` on the channel
+ * object, beside the shapes. Its workflow moves it and sets its status as it works.
+ */
+export interface AgentActor {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  color: string;
+  status: AgentStatus;
+  /** What the agent is doing, in a few words, shown under its sprite. */
+  statusText: string;
+  /** The standing goal the agent keeps true as the canvas changes. Empty when it is not watching. */
+  goal: string;
+}
+
 export interface CanvasSnapshot {
   background: string;
   shapes: Shape[];
@@ -175,6 +198,50 @@ export function parseCanvas(root: unknown): CanvasSnapshot {
   return {
     background: isHexColor(value.background) ? value.background : DEFAULT_BACKGROUND,
     shapes,
+  };
+}
+
+export function agentKey(id: string): string {
+  return `${AGENT_KEY_PREFIX}${id}`;
+}
+
+const AGENT_STATUSES: readonly AgentStatus[] = ['idle', 'thinking', 'working'];
+
+/** The agents on the canvas, from the compact form of the channel object, in a stable order. */
+export function parseAgents(root: unknown): AgentActor[] {
+  const value = root && typeof root === 'object' ? (root as Record<string, unknown>) : {};
+  const agents: AgentActor[] = [];
+  for (const [key, raw] of Object.entries(value)) {
+    if (!key.startsWith(AGENT_KEY_PREFIX) || !raw || typeof raw !== 'object') continue;
+    const actor = raw as Record<string, unknown>;
+    agents.push({
+      id: key.slice(AGENT_KEY_PREFIX.length),
+      name: typeof actor.name === 'string' && actor.name ? actor.name : 'Agent',
+      x: clamp(finite(actor.x, CANVAS_WIDTH / 2), 0, CANVAS_WIDTH),
+      y: clamp(finite(actor.y, CANVAS_HEIGHT / 2), 0, CANVAS_HEIGHT),
+      color: isHexColor(actor.color) ? actor.color : '#8b5cf6',
+      status: AGENT_STATUSES.includes(actor.status as AgentStatus) ? (actor.status as AgentStatus) : 'idle',
+      statusText: typeof actor.statusText === 'string' ? actor.statusText : '',
+      goal: typeof actor.goal === 'string' ? actor.goal : '',
+    });
+  }
+  return agents.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
+ * Where an agent stands to work on a shape: beside it, level with its middle, and inside the
+ * canvas. It stands on the left when there is room, so it does not cover what it is working on.
+ */
+export function standBeside(shape: Pick<Shape, 'x' | 'y' | 'width' | 'height'>): Point {
+  const half = AGENT_SIZE / 2;
+  const gap = 10;
+  const left = shape.x - half - gap;
+  const right = shape.x + shape.width + half + gap;
+  const x = left >= half ? left : right <= CANVAS_WIDTH - half ? right : left;
+  return {
+    x: Math.round(clamp(x, half, CANVAS_WIDTH - half)),
+    // Leave room under the sprite for its name and status.
+    y: Math.round(clamp(shape.y + shape.height / 2, half, CANVAS_HEIGHT - half - 46)),
   };
 }
 

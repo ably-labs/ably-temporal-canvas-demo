@@ -1,8 +1,9 @@
 # Shared canvas with Ably and Temporal
 
-A small collaborative canvas. People add, move and recolour shapes together, and anyone can point at
-a shape or an empty spot and ask an AI agent to change the canvas. The agent edits the same live
-state that people do, and its reply streams to everyone on the canvas.
+A small collaborative canvas. People add, move and recolour shapes together, and AI agents work on
+the canvas beside them. An agent is a small character on the canvas: it walks to what it is changing,
+shows what it is doing under its name, and has its own chat. Agents edit the same live state that
+people do, and their replies stream to everyone on the canvas.
 
 ## Using the canvas
 
@@ -10,29 +11,110 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
 
 | Tool | Key | What it does |
 | --- | --- | --- |
-| Select | `V` | Click a shape to select it, drag to move it, and drag a corner handle to resize it (hold `Shift` to keep its proportions). Double-click text or a sticky note to edit its words. |
+| Select | `V` | Click a shape to select it, drag to move it, and drag a corner handle to resize it (hold `Shift` to keep its proportions). `Shift`-click adds shapes to the selection, and dragging over the empty canvas selects everything the rectangle touches. Selected shapes move, recolour and delete together. Double-click text or a sticky note to edit its words. |
 | Rectangle, Ellipse, Triangle, Sticky note | `R`, `O`, `G`, `N` | Click to place a shape of the default size, or drag to draw one. The tool then returns to Select with the new shape selected. A new note is ready to type into. |
 | Line | `L` | Drag from one end to the other. Hold `Shift` to snap to 45° steps. A selected line has a handle on each end: drag one to move that end. |
 | Text | `T` | Click to place text and type. `Enter` finishes. Text is one line with no background, and resizing it scales the font. Text left empty is removed. |
 | Colour | | Sets the colour of the selected shape or text, and of the next one you add. |
 | Delete | `Delete` | Removes the selected shape. |
-| Ask AI | `A` | Click a shape or an empty spot to open a prompt for the agent about it, with suggested prompts. The tool stays active for the next request. |
+| Ask AI | `A` | Click where a new agent should stand, give it a name and tell it its job. The job becomes the first message of your chat with it. |
 
-`Esc` closes the prompt, then returns to Select, then clears the selection. The box under the agent
-feed asks about the whole canvas.
+`Esc` closes a popover, then returns to Select, then clears the selection.
+
+### Agents
+
+- **Agents on the canvas** are added with the Ask AI tool. Each is a sprite that walks to the shape it
+  is working on, with its status underneath ("Thinking", "Recolouring the rectangle"). Click a sprite
+  to open its chat in the panel, or drag it to move it. Several agents work at the same time. The
+  Remove button in an agent's chat takes it off the canvas.
+- **Agents keep their job true without being asked.** An agent restates its job as a standing goal,
+  shown at the top of its chat as "Keeping watch". "Order all shapes along the bottom from smallest
+  to largest" becomes "every shape sits in one row along the bottom, smallest to largest", so a shape
+  you add later is put in its place in the row. It looks at every change, and stays quiet when the
+  canvas still meets the goal. When it acts, its chat shows what it noticed. A job that is done once
+  and for all, such as "draw a house", is not watched. Tell an agent to stop watching, or give it a
+  new rule, and it works out its goal again.
+- **The Canvas Agent** has no sprite. Its chat is the first tab of the panel, for questions and
+  requests about the canvas as a whole.
+- **A message refers to the selected shapes.** With shapes selected, the chat box says so, and the
+  agent is told which shapes you mean.
 
 ## What uses what
 
 | Feature | Built with |
 | --- | --- |
 | Shapes, positions, background | [Ably LiveObjects](https://ably.com/docs/liveobjects) on the canvas channel. One `LiveMap` per shape, one key per property. |
-| Avatar stack and live cursors | [Ably Spaces](https://ably.com/docs/spaces). The agent enters the space while it works, so it has an avatar and a cursor too. |
-| Agent orchestration | One long-lived [Temporal](https://temporal.io) workflow per canvas. Prompts arrive as signals and run one at a time. |
+| Agents on the canvas | LiveObjects too: each agent is an object on the canvas channel with its name, position and status. Its workflow updates it through the Temporal plugin, so the sprite persists and everyone sees it move. |
+| Avatar stack and live cursors | [Ably Spaces](https://ably.com/docs/spaces) for people. The avatar stack also lists the agents, from LiveObjects. |
+| Agent orchestration | One long-lived [Temporal](https://temporal.io) workflow per canvas, which is the Canvas Agent, and one child workflow per agent on the canvas. Prompts arrive as signals and each workflow runs them one at a time. |
 | Agent edits to the canvas | The [Ably Temporal plugin](https://ably.com/docs/pub-sub/temporal). The workflow calls `channel.object.publish()` and each call runs as an idempotent activity. |
 | Conversation history | The canvas's workflow stores each turn and the serial of the last persisted message. Browsers load it, then [rewind the channel](https://ably.com/docs/ai-transport/conversation/history) to that serial for live content. |
 | Streamed agent text | [Ably AI Transport](https://ably.com/docs/ai-transport) with the Vercel adaptor, published from an activity through the [realtime channel pool](https://ably.com/docs/pub-sub/channel-pool). |
 | Model calls | [Vercel AI SDK](https://ai-sdk.dev) `streamText`, through the Vercel AI Gateway. |
 | Web app | React, Vite, Tailwind. API functions in `api/` run on Vercel. |
+
+## Workflows and channels
+
+```
+canvasWorkflow   canvas-<canvas>            channel ai:canvas-<canvas>
+  │                the Canvas Agent           LiveObjects: shapes and agent sprites
+  │                                           messages:    the Canvas Agent's chat
+  ├─ agentWorkflow agent-<canvas>-<agent>   channel ai:agent-<canvas>-<agent>
+  │                an agent on the canvas     messages:    that agent's chat
+  └─ agentWorkflow …
+```
+
+- **Adding an agent**: the browser creates the sprite in LiveObjects and calls `POST /api/agents`,
+  which signals the canvas's workflow. The workflow starts the agent as a child workflow, with the job
+  as its first prompt.
+- **Chatting with an agent**: `POST /api/prompt` with an `agentId` signals that agent's workflow
+  directly. Without one, it signals the canvas's workflow, for the Canvas Agent.
+- **Removing an agent**: `DELETE /api/agents` signals the canvas's workflow, which cancels the child
+  and removes its sprite.
+- Every workflow's channel name comes from its workflow id through `CHANNEL_NAMESPACE`. All agents
+  write shapes to the canvas's channel, and each streams its chat to its own.
+- Children are started with the `ABANDON` parent close policy, so they keep running when the canvas's
+  workflow continues as new. It reaches them by workflow id afterwards.
+
+## How agents react to the canvas
+
+An agent does not judge whether a change is "relevant" to its instructions. It keeps a goal, and
+checks the canvas against it:
+
+1. **The agent works out a standing goal.** After its job, and after each later message, an activity
+   asks the model to restate the job as the state of the canvas it is there to bring about, in a
+   form that covers shapes added later, and to say whether later changes could make it untrue
+   (`watch`). The goal is kept in the workflow and written to the agent's sprite in LiveObjects.
+2. **Someone edits the canvas.** A workflow cannot watch LiveObjects, so a moment after a person's
+   last edit their browser calls `POST /api/changes`, which signals the canvas's workflow. An agent
+   that changes the canvas signals the canvas's workflow itself, when its turn ends.
+3. **The canvas's workflow tells its agents**, each with a signal, except the agent that made the
+   change.
+4. **Each agent works out what changed.** It waits a moment for a burst of edits to finish, reads the
+   canvas through the Temporal plugin, and compares it with the canvas as it last accounted for it
+   (`shared/canvas-diff.ts`). Its own changes are never news to it. An agent that is not watching
+   stops here, and no model is called.
+5. **The agent checks the canvas against its goal.** An activity asks the model: does the canvas, as
+   it is now, meet the goal? It checks the shapes the goal covers, the changed ones first, and ends
+   with `DECISION: ACT` or `DECISION: IGNORE`. Nothing goes to the chat for this.
+6. **Only on `ACT` does the agent take a turn**, the same streamed agent loop as for a message, told
+   its goal and what changed, and asked to make the whole canvas meet the goal again. Its chat shows
+   the turn as "Acting on a change".
+
+Why a goal: "does this change matter to *order all shapes along the bottom*?" invites the answer
+"no, I already did that". "Is every shape in the row?" has an answer that can be checked, and a new
+shape outside the row makes it no.
+
+When in doubt the agent leans towards acting. A goal that cannot be worked out falls back to
+watching with the job as the goal, and a check with no clear decision counts as `ACT`, because the
+turn that follows can still find nothing to do, while a missed change is the agent failing at its job.
+
+An agent's own change can set off another agent, which can set off the first again. Each notice
+carries a count of how many agent reactions led to it, and agents stop reacting after three, so two
+agents with clashing goals cannot go round for ever. A person's edit starts the count again.
+
+The notice says only that something changed. The agent reads the canvas itself, so a missed or
+late notice loses nothing: the next one covers every change since the agent last looked.
 
 ## How a prompt flows
 
@@ -81,7 +163,8 @@ just made as already there.
 
 ## Where the conversation lives
 
-The canvas's workflow is the store for its conversation, in place of a database. This follows AI
+Each agent's workflow is the store for its conversation, in place of a database: the canvas's
+workflow for the Canvas Agent, and each child workflow for its agent. This follows AI
 Transport's [history model](https://ably.com/docs/ai-transport/conversation/history#how-it-works).
 
 - **The workflow** keeps each turn (who asked, the prompt, the reply of each finished model step,
@@ -97,6 +180,9 @@ Transport's [history model](https://ably.com/docs/ai-transport/conversation/hist
   carries on from there.
 - **A canvas nobody has prompted** has no workflow and no serial, so the browser subscribes without a
   rewind and receives live messages only.
+- **An agent's chat** is loaded when you open it: its stored conversation with
+  `GET /api/conversation?agentId=…`, then its own channel rewound to the stored serial. An agent
+  added a moment ago has no stored serial yet, so its channel is replayed from the start instead.
 
 Applying a channel message to the feed is idempotent (`src/lib/feed.ts`). A turn can be stored a
 moment before its serial moves, and Ably can deliver the message at the rewind serial itself again,
@@ -158,9 +244,11 @@ pnpm typecheck
 
 The integration tests need `ABLY_API_KEY` in `.env.local` and skip without it. They start a worker,
 send a prompt to a new canvas, and check the LiveObjects state, the AI Transport stream a client
-decodes, the status messages, the agent's Spaces membership, and what happens when a model step
+decodes, the status messages, and what happens when a model step
 fails and Temporal retries it. They also check the stored conversation: a second client that loads
-it mid-turn and rewinds to its serial ends up with the same turn as a client that was there throughout.
+it mid-turn and rewinds to its serial ends up with the same turn as a client that was there throughout. Another
+test adds an agent to a canvas: it runs as a child workflow, chats on its own channel, moves its
+sprite in LiveObjects as it works, and is cancelled and removed again.
 
 ## Deploy
 
@@ -177,12 +265,12 @@ long-running process.
 ## Layout
 
 ```
-api/        Vercel functions: token signing, prompt -> workflow signal, conversation <- workflow query
+api/        Vercel functions: token signing, prompts, agents and canvas changes -> workflow signals, conversation <- workflow query
 dev/        Vite plugin that serves api/ during local development
 server/     Environment helpers for the worker and the functions
 shared/     Canvas model, tool-call planning, prompts, naming. Pure, used by browser, workflow and tests
 src/        React app
-worker/     Temporal worker: workflow, activities, model tools, agent presence
+worker/     Temporal worker: workflows, activities, model tools
 tests/      Unit and integration tests
 ```
 
@@ -195,7 +283,12 @@ tests/      Unit and integration tests
   this storage was added cannot answer the `conversation` query: terminate it and prompt again.
 - LiveObjects is the only copy of a canvas. It expires after the channel's object retention period
   with no update. A real app keeps a durable copy in its own database.
-- The agent's Spaces membership belongs to a worker's realtime connection, and Temporal can run each
-  activity of a turn on a different worker. Each worker therefore enters the space when it works on
-  a canvas and leaves by itself 15 seconds after its last activity there. With several workers the
-  agent's avatar can stay for up to 15 seconds after a turn ends.
+- Agents hear about a person's edits from that person's browser. An edit made by another kind of
+  client, such as a script that writes to LiveObjects, is not reported, and agents see it only when
+  the next reported change makes them look.
+- Every reported change costs one short model call for each agent on the canvas that is keeping
+  watch, to check the canvas against its goal. Each message to an agent costs one more, to work out
+  its goal again.
+- An agent that keeps a goal undoes edits that break it. Ask it to recolour a shape and then
+  recolour the shape yourself, and it may change it back, unless its goal was only about that one
+  moment. Tell it to stop watching if that is not what you want.

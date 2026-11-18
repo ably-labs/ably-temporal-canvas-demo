@@ -1,38 +1,55 @@
 /**
  * Workflow code. Temporal replays it, so it does no I/O of its own.
  *
- * There is one long-lived workflow per canvas. Prompts arrive as signals and run one at a time,
- * so two people asking the agent for something at once cannot interleave their edits.
+ * There are two workflows:
  *
- * For each prompt the workflow drives the agent loop itself:
- *   1. An activity runs one model step and streams it to the canvas channel over the realtime
- *      channel pool, through the AI Transport adaptor.
- *   2. The workflow applies each tool call the step returned to LiveObjects, with
- *      `channel.object.publish()` from the Ably Temporal plugin. Each one is its own activity with
- *      deterministic operation ids, so a retry is not applied twice.
+ *   - `canvasWorkflow`, one per canvas. It is the canvas's own agent, which has no sprite, and it
+ *     is the parent of every agent people put on the canvas.
+ *   - `agentWorkflow`, one per agent on the canvas, started as a child of the canvas's workflow.
+ *     Each has its own channel for its chat, and a sprite on the canvas that it moves as it works.
+ *
+ * Both are long-lived and take prompts as signals, one at a time. For each prompt they run the
+ * same agent loop:
+ *   1. An activity runs one model step and streams it to the agent's chat channel over the
+ *      realtime channel pool, through the AI Transport adaptor.
+ *   2. The workflow applies each tool call the step returned to LiveObjects on the canvas channel,
+ *      with `channel.object.publish()` from the Ably Temporal plugin. Each one is its own activity
+ *      with deterministic operation ids, so a retry is not applied twice.
  *   3. The tool results go back to the model for the next step, until it answers with text.
  *
- * The workflow is also the conversation's store. It keeps each turn's prompt, reply and actions,
+ * An agent on the canvas also acts without being asked. It restates its job as a standing goal:
+ * the state of the canvas the job is there to bring about. The canvas's workflow tells its agents
+ * when the canvas changes: a browser reports people's edits, and each agent reports its own. An
+ * agent then reads the canvas, works out what changed since it last looked, and asks the model
+ * whether the canvas still meets its goal. Only if it does not does the agent take a turn.
+ *
+ * Each workflow is also its conversation's store. It keeps each turn's prompt, reply and actions,
  * with the channel serial of the last message they account for. A client reads them with the
- * `conversation` query, then rewinds the channel to that serial for everything newer.
+ * `conversation` query, then rewinds the chat channel to that serial for everything newer.
  */
 import {
   ActivityCancellationType,
   ActivityFailure,
+  allHandlersFinished,
   ApplicationFailure,
   CancellationScope,
   condition,
   continueAsNew,
   defineQuery,
   defineSignal,
+  getExternalWorkflowHandle,
   isCancellation,
   log,
+  ParentClosePolicy,
+  patched,
   proxyActivities,
-  proxyLocalActivities,
   setHandler,
+  sleep,
+  startChild,
   uuid4,
   workflowInfo,
 } from '@temporalio/workflow';
+import { WorkflowExecutionAlreadyStartedError } from '@temporalio/common';
 import { getAblyErrorDetails, TemporalAblyHttpClient } from '@ably/pubsub-server/temporal/workflow';
 import type { HttpObjectOperation } from '@ably/pubsub-server/liveobjects';
 import type { ModelMessage } from 'ai';
@@ -40,20 +57,61 @@ import {
   type ActionPlan,
   affectedShape,
   applyPlan,
+  describeActivity,
   type PlannedOp,
   planToolCall,
   shapeEntries,
+  targetShape,
 } from '../shared/agent-actions.js';
-import { buildCanvasUpdate, buildSystemPrompt, buildUserPrompt, describeShapeForModel } from '../shared/agent-prompt.js';
-import { type CanvasSnapshot, parseCanvas } from '../shared/canvas.js';
-import { ACTION_MESSAGE_NAME, AGENT_CLIENT_ID, spaceChannelNameFor, TURN_MESSAGE_NAME } from '../shared/config.js';
+import {
+  type AgentIdentity,
+  buildCanvasUpdate,
+  buildGoalPrompt,
+  buildReactionDecisionPrompt,
+  buildSystemPrompt,
+  buildUserPrompt,
+  describeShapeForModel,
+  parseGoal,
+  parseReactionDecision,
+  type StandingGoal,
+} from '../shared/agent-prompt.js';
+import { describeChanges, summariseChanges } from '../shared/canvas-diff.js';
+import { agentKey, type AgentStatus, type CanvasSnapshot, parseCanvas, type Shape, standBeside } from '../shared/canvas.js';
+import {
+  ACTION_MESSAGE_NAME,
+  agentWorkflowId,
+  CANVAS_AGENT_NAME,
+  channelNameFor,
+  spaceChannelNameFor,
+  TURN_MESSAGE_NAME,
+  workflowIdForCanvas,
+} from '../shared/config.js';
 import { newerSerial, replyText, snapshotConversation, trimTurns } from '../shared/conversation.js';
-import type { ActionEvent, PromptInput, StoredConversation, StoredTurn, TurnEvent } from '../shared/protocol.js';
+import {
+  type ActionEvent,
+  CANVAS_OBSERVER,
+  type CanvasChangeNotice,
+  type NewAgent,
+  type PromptInput,
+  type StoredConversation,
+  type StoredTurn,
+  type TurnEvent,
+} from '../shared/protocol.js';
 import type { CanvasActivities, StepToolCall } from './activities.js';
+
+/** An agent on the canvas, as the canvas's workflow remembers it. */
+export interface AgentRecord {
+  id: string;
+  name: string;
+  workflowId: string;
+  channelName: string;
+}
 
 export interface CanvasWorkflowInput {
   canvasId: string;
   channelName: string;
+  /** The CHANNEL_NAMESPACE template, for naming the channels of the agents this workflow starts. */
+  channelTemplate?: string;
   /**
    * How long the workflow waits for another prompt before it completes. Unset, it waits for good:
    * the workflow holds the conversation, and an idle workflow costs nothing to keep.
@@ -62,6 +120,7 @@ export interface CanvasWorkflowInput {
   /** Carried across continue-as-new. */
   conversation?: StoredConversation;
   pending?: PromptInput[];
+  agents?: AgentRecord[];
 }
 
 export interface CanvasWorkflowState {
@@ -71,24 +130,76 @@ export interface CanvasWorkflowState {
   queued: number;
   completedTurns: number;
   conversation: StoredConversation;
+  agents: AgentRecord[];
+}
+
+export interface AgentWorkflowInput {
+  canvasId: string;
+  agentId: string;
+  name: string;
+  /** The agent's own channel, which carries its chat. */
+  channelName: string;
+  /** The canvas's channel, which holds the shapes and the agent's sprite in LiveObjects. */
+  canvasChannelName: string;
+  /** Carried across continue-as-new. The first run starts with the agent's job in `pending`. */
+  conversation?: StoredConversation;
+  pending?: PromptInput[];
+  /** The canvas as the agent last accounted for it. Changes are worked out against it. */
+  lastSeen?: CanvasSnapshot;
+  /** The agent's job, restated as the state of the canvas it keeps. */
+  goal?: StandingGoal;
+}
+
+export interface AgentWorkflowState {
+  agentId: string;
+  name: string;
+  channelName: string;
+  activeTurnId: string | null;
+  queued: number;
+  completedTurns: number;
+  conversation: StoredConversation;
+  /** The agent's standing goal, once it has worked one out from its job. */
+  goal?: StandingGoal;
+}
+
+export interface AddAgentInput {
+  agent: NewAgent;
+  /** What the agent is for. It becomes the first message of the chat with the agent. */
+  job: PromptInput;
 }
 
 export const promptSignal = defineSignal<[PromptInput]>('prompt');
-export const stateQuery = defineQuery<CanvasWorkflowState>('state');
-/** The stored turns and the serial to rewind the channel to. The API serves it to browsers. */
+export const addAgentSignal = defineSignal<[AddAgentInput]>('addAgent');
+export const removeAgentSignal = defineSignal<[string]>('removeAgent');
+/**
+ * The canvas has changed. Sent to the canvas's workflow by the API, for people's edits, and by its
+ * agents, for their own. The canvas's workflow sends it on to every agent but the one that made the change.
+ */
+export const canvasChangedSignal = defineSignal<[CanvasChangeNotice]>('canvasChanged');
+export const stateQuery = defineQuery<CanvasWorkflowState | AgentWorkflowState>('state');
+/** The stored turns and the serial to rewind the chat channel to. The API serves it to browsers. */
 export const conversationQuery = defineQuery<StoredConversation>('conversation');
 
 const MAX_STEPS = 6;
 /** How many earlier turns the model is shown. */
 const MODEL_HISTORY_TURNS = 6;
 const TURNS_BEFORE_CONTINUE_AS_NEW = 40;
+/** How long an agent waits after a change before it looks, so a burst of edits is one change to it. */
+const SETTLE_MS = 1500;
+/** How many agent reactions one edit can set off in a row, before agents stop reacting to each other. */
+const MAX_REACTION_HOPS = 3;
+/** Guards the commands this feature added, so workflows started before it still replay. */
+const REACTIONS_PATCH = 'agents-react-to-canvas-changes';
+const GOAL_PATCH = 'agents-keep-a-standing-goal';
+/** How long an agent takes to walk to what it is about to change, so people see it arrive first. */
+const WALK_MS = 300;
 
-const { beginTurn, prepareShapeCreate, endTurn, abortStep } = proxyActivities<CanvasActivities>({
+const { beginTurn, prepareShapeCreate, abortStep } = proxyActivities<CanvasActivities>({
   startToCloseTimeout: '30 seconds',
   retry: { maximumAttempts: 3 },
 });
 
-const { streamStep } = proxyActivities<CanvasActivities>({
+const { streamStep, askModel } = proxyActivities<CanvasActivities>({
   startToCloseTimeout: '3 minutes',
   heartbeatTimeout: '15 seconds',
   retry: { maximumAttempts: 3 },
@@ -96,30 +207,94 @@ const { streamStep } = proxyActivities<CanvasActivities>({
   cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
 });
 
-const { pointAt } = proxyLocalActivities<CanvasActivities>({
-  startToCloseTimeout: '5 seconds',
-  retry: { maximumAttempts: 1 },
-});
-
 // Canvas reads and writes. Every attempt stays inside Ably's two-minute deduplication window.
 const ably = new TemporalAblyHttpClient({
   activityOptions: { startToCloseTimeout: '30 seconds', scheduleToCloseTimeout: '90 seconds' },
 });
 
-// Best-effort status messages and presence checks: local activities, a few quick attempts.
+// Best-effort status messages, sprite updates and presence checks: local activities, a few quick attempts.
 const statusAbly = new TemporalAblyHttpClient({
   localActivityOptions: { startToCloseTimeout: '10 seconds', retry: { maximumAttempts: 3 } },
 });
 
+/**
+ * The canvas's own agent, and the parent of the agents on the canvas.
+ *
+ * Adding an agent starts a child workflow for it. Children are abandoned, not terminated, when this
+ * workflow continues as new, and this workflow reaches them by workflow id afterwards.
+ */
 export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ completedTurns: number }> {
   const queue: PromptInput[] = [...(input.pending ?? [])];
   const conversation: StoredConversation = snapshotConversation(input.conversation ?? { turns: [] });
+  const agents: AgentRecord[] = [...(input.agents ?? [])];
   let activeTurnId: string | null = null;
   let completedTurns = 0;
 
   setHandler(promptSignal, (prompt) => {
     queue.push(prompt);
   });
+
+  setHandler(addAgentSignal, async ({ agent, job }) => {
+    if (agents.some((existing) => existing.id === agent.id)) return;
+    const workflowId = agentWorkflowId(input.canvasId, agent.id);
+    const record: AgentRecord = {
+      id: agent.id,
+      name: agent.name,
+      workflowId,
+      channelName: channelNameFor(input.channelTemplate, workflowId),
+    };
+    agents.push(record);
+    try {
+      await startChild(agentWorkflow, {
+        workflowId,
+        args: [
+          {
+            canvasId: input.canvasId,
+            agentId: agent.id,
+            name: agent.name,
+            channelName: record.channelName,
+            canvasChannelName: input.channelName,
+            pending: [job],
+          },
+        ],
+        // The agent outlives this run: it keeps going when this workflow continues as new.
+        parentClosePolicy: ParentClosePolicy.ABANDON,
+      });
+    } catch (error) {
+      // A repeated signal for an agent that is already running.
+      if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
+    }
+  });
+
+  setHandler(removeAgentSignal, async (agentId) => {
+    const index = agents.findIndex((agent) => agent.id === agentId);
+    const workflowId = index === -1 ? agentWorkflowId(input.canvasId, agentId) : agents[index].workflowId;
+    if (index !== -1) agents.splice(index, 1);
+    // Cancelling lets the agent end a turn it is in the middle of, and tell its chat.
+    await getExternalWorkflowHandle(workflowId)
+      .cancel()
+      .catch((error) => log.warn('Could not cancel the agent', { agentId, error: describeError(error) }));
+    // Take the sprite off the canvas, in case the browser that asked did not.
+    await ably.channels
+      .get(input.channelName)
+      .object.publish({ objectId: 'root', mapRemove: { key: agentKey(agentId) } })
+      .catch((error) => log.warn('Could not remove the agent from the canvas', { agentId, error: describeError(error) }));
+  });
+
+  /** Tells every agent on the canvas, except the one that made the change, that the canvas has changed. */
+  const tellAgents = async (notice: CanvasChangeNotice) => {
+    await Promise.all(
+      agents
+        .filter((agent) => agent.id !== notice.sourceAgentId)
+        .map((agent) =>
+          getExternalWorkflowHandle(agent.workflowId)
+            .signal(canvasChangedSignal, notice)
+            .catch((error) => log.warn('Could not tell an agent about a change', { agentId: agent.id, error: describeError(error) })),
+        ),
+    );
+  };
+  setHandler(canvasChangedSignal, tellAgents);
+
   setHandler(stateQuery, () => ({
     canvasId: input.canvasId,
     channelName: input.channelName,
@@ -127,8 +302,15 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     queued: queue.length,
     completedTurns,
     conversation: snapshotConversation(conversation),
+    agents: agents.map((agent) => ({ ...agent })),
   }));
   setHandler(conversationQuery, () => snapshotConversation(conversation));
+
+  const context: TurnContext = {
+    chatChannelName: input.channelName,
+    canvasChannelName: input.channelName,
+    identity: { name: CANVAS_AGENT_NAME, embodied: false },
+  };
 
   for (;;) {
     if (queue.length === 0) {
@@ -137,30 +319,222 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     }
     const prompt = queue.shift()!;
     activeTurnId = prompt.id;
-    await runTurn(input.channelName, prompt, conversation);
+    const result = await runTurn(context, prompt, conversation);
     activeTurnId = null;
     completedTurns += 1;
     conversation.turns = trimTurns(conversation.turns);
+    // The canvas's own agent changed the canvas: its agents may have something to do about that.
+    if (patched(REACTIONS_PATCH) && result.plans.length > 0) await tellAgents({ by: CANVAS_AGENT_NAME, hops: 0 });
 
     if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
-      await continueAsNew<typeof canvasWorkflow>({ ...input, conversation, pending: queue });
+      // An agent that is being added or removed must be settled before this run ends.
+      await condition(allHandlersFinished);
+      await continueAsNew<typeof canvasWorkflow>({ ...input, conversation, pending: queue, agents });
     }
   }
 }
 
 /**
- * Runs one prompt to completion, and stores the turn as it goes. A failed turn is reported to the
- * canvas and does not fail the workflow.
- *
- * Each time something lands on the channel, the turn and the stored serial are updated in the same
- * workflow task, so a query never sees a serial that is ahead of the turns. A turn can be ahead of
- * the serial for a moment, and a rewind can deliver the message at the serial itself again. Either
- * way a client receives a message it already has, and ignores it.
+ * An agent on the canvas. It starts with its job as its first prompt, then waits for more.
+ * Removing the agent cancels this workflow.
  */
-async function runTurn(channelName: string, prompt: PromptInput, conversation: StoredConversation): Promise<void> {
+export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
+  const queue: PromptInput[] = [...(input.pending ?? [])];
+  const conversation: StoredConversation = snapshotConversation(input.conversation ?? { turns: [] });
+  let activeTurnId: string | null = null;
+  let completedTurns = 0;
+  let lastSeen = input.lastSeen;
+  let goal = input.goal;
+  /** Changes the agent has been told about and has not looked at yet, merged into one. */
+  const noticed: { change: { by: string[]; hops: number } | null } = { change: null };
+
+  setHandler(promptSignal, (prompt) => {
+    queue.push(prompt);
+  });
+  setHandler(canvasChangedSignal, (notice) => {
+    const pending = noticed.change;
+    noticed.change = {
+      by: [...new Set([...(pending?.by ?? []), notice.by])],
+      hops: Math.min(pending?.hops ?? notice.hops, notice.hops),
+    };
+  });
+  setHandler(stateQuery, () => ({
+    agentId: input.agentId,
+    name: input.name,
+    channelName: input.channelName,
+    activeTurnId,
+    queued: queue.length,
+    completedTurns,
+    conversation: snapshotConversation(conversation),
+    goal,
+  }));
+  setHandler(conversationQuery, () => snapshotConversation(conversation));
+
+  const context: TurnContext = {
+    chatChannelName: input.channelName,
+    canvasChannelName: input.canvasChannelName,
+    identity: { name: input.name, embodied: true },
+    actorKey: agentKey(input.agentId),
+  };
+
+  /** Tells the canvas's workflow, and through it the other agents, that this agent changed the canvas. */
+  const tellOthers = async (hops: number) => {
+    const notice: CanvasChangeNotice = { by: input.name, hops, sourceAgentId: input.agentId };
+    await getExternalWorkflowHandle(workflowIdForCanvas(input.canvasId))
+      .signal(canvasChangedSignal, notice)
+      .catch((error) => log.warn('Could not report a change to the canvas workflow', { error: describeError(error) }));
+  };
+
+  /** What people have asked the agent since its job, most recent last. */
+  const laterRequests = () =>
+    conversation.turns
+      .slice(1)
+      .filter((turn) => !turn.trigger)
+      .map((turn) => turn.prompt)
+      .slice(-4);
+
+  /**
+   * Restates the agent's job, and what it has been asked since, as a standing goal. The goal is
+   * also written to the agent's sprite, so people can see what it is keeping true.
+   */
+  const workOutGoal = async () => {
+    const job = conversation.turns[0]?.prompt;
+    if (!job) return;
+    try {
+      goal = parseGoal(await askModel(buildGoalPrompt({ name: input.name, job, laterRequests: laterRequests() })), job);
+    } catch (error) {
+      if (isCancellation(error)) throw error;
+      log.warn('Could not work out a standing goal', { error: describeError(error) });
+      // Watch with the job as the goal: better to look when it is not needed than to miss a change.
+      goal = { watch: true, goal: job };
+    }
+    await updateActor(context, { goal: goal.watch ? goal.goal : '' });
+  };
+
+  /**
+   * Runs a turn, then accounts for it: what this agent did itself is not news to it. Its own
+   * changes go on top of the canvas as it last accounted for it, and not the canvas as it is now,
+   * so an edit someone else made during the turn is still a change the agent has yet to look at.
+   */
+  const takeTurn = async (prompt: PromptInput, baseline: CanvasSnapshot | undefined, hops: number) => {
+    activeTurnId = prompt.id;
+    const result = await runTurn(context, prompt, conversation);
+    activeTurnId = null;
+    completedTurns += 1;
+    conversation.turns = trimTurns(conversation.turns);
+    if (!patched(REACTIONS_PATCH)) return;
+    const before = baseline ?? result.canvasAtStart;
+    if (before) lastSeen = result.plans.reduce(applyPlan, before);
+    // A message can set the agent's job or change it, so its goal is worked out again.
+    if (!prompt.trigger && patched(GOAL_PATCH)) await workOutGoal();
+    if (result.plans.length > 0) await tellOthers(hops);
+  };
+
+  /** Looks at what changed, asks the model whether the canvas still meets the agent's goal, and acts if it does not. */
+  const reactTo = async (change: { by: string[]; hops: number }) => {
+    const canvas = parseCanvas(await ably.channels.get(input.canvasChannelName).object.get());
+    const changes = lastSeen
+      ? describeChanges(lastSeen, canvas)
+      : ['You have no record of how the canvas was before. Check the whole canvas against your job.'];
+    const job = conversation.turns[0]?.prompt;
+    // Nothing changed that the agent has not accounted for, it has no job to judge by, or this is
+    // the end of a chain of agents reacting to each other.
+    if (changes.length === 0 || !job || change.hops >= MAX_REACTION_HOPS) {
+      lastSeen = canvas;
+      return;
+    }
+
+    // An agent from before agents kept goals works one out the first time it needs it.
+    if (!goal && patched(GOAL_PATCH)) await workOutGoal();
+    const standing: StandingGoal = goal ?? { watch: true, goal: job };
+    if (!standing.watch) {
+      // Its job was done once and for all. It does not look at changes, and no model is asked.
+      lastSeen = canvas;
+      return;
+    }
+
+    await updateActor(context, { status: 'thinking', statusText: 'Looking at what changed' });
+    // If the question cannot be asked, act: the turn itself can still find nothing to do.
+    let act = true;
+    try {
+      const question = buildReactionDecisionPrompt({ name: input.name, goal: standing.goal, changes, canvas });
+      act = parseReactionDecision(await askModel(question)).act;
+    } catch (error) {
+      if (isCancellation(error)) throw error;
+      log.warn('Could not decide whether to react to a change', { error: describeError(error) });
+    }
+    if (!act) {
+      // The canvas still meets the goal. Nothing goes in the agent's chat.
+      await updateActor(context, { status: 'idle', statusText: '' });
+      lastSeen = canvas;
+      return;
+    }
+
+    const prompt: PromptInput = {
+      id: uuid4(),
+      text: summariseChanges(changes, change.by),
+      target: { type: 'canvas' },
+      user: CANVAS_OBSERVER,
+      trigger: 'change',
+      changes,
+      goal: standing.goal,
+    };
+    await takeTurn(prompt, canvas, change.hops + 1);
+  };
+
+  for (;;) {
+    if (queue.length === 0 && !noticed.change) await condition(() => queue.length > 0 || noticed.change !== null);
+
+    if (queue.length > 0) {
+      // A message from a person comes before a change the agent has noticed.
+      await takeTurn(queue.shift()!, lastSeen, 0);
+    } else {
+      // Let a burst of edits finish, so the agent looks once at where things ended up.
+      await sleep(SETTLE_MS);
+      if (queue.length > 0) continue;
+      const change = noticed.change;
+      noticed.change = null;
+      if (change) await reactTo(change);
+    }
+
+    if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
+      await continueAsNew<typeof agentWorkflow>({ ...input, conversation, pending: queue, lastSeen, goal });
+    }
+  }
+}
+
+/** What differs between the canvas's own agent and an agent on the canvas. */
+interface TurnContext {
+  /** Where the agent's replies and status messages go. */
+  chatChannelName: string;
+  /** Where the shapes are. */
+  canvasChannelName: string;
+  identity: AgentIdentity;
+  /** The key of the agent's sprite on the canvas's channel object. The canvas's own agent has none. */
+  actorKey?: string;
+}
+
+interface TurnResult {
+  /** The changes the agent made to the canvas, in order. */
+  plans: ActionPlan[];
+  /** The canvas as the agent read it when the turn began, if the turn got that far. */
+  canvasAtStart?: CanvasSnapshot;
+}
+
+/**
+ * Runs one prompt to completion, and stores the turn as it goes. A failed turn is reported to the
+ * chat and does not fail the workflow.
+ *
+ * Each time something lands on the chat channel, the turn and the stored serial are updated in the
+ * same workflow task, so a query never sees a serial that is ahead of the turns. A turn can be
+ * ahead of the serial for a moment, and a rewind can deliver the message at the serial itself
+ * again. Either way a client receives a message it already has, and ignores it.
+ */
+async function runTurn(context: TurnContext, prompt: PromptInput, conversation: StoredConversation): Promise<TurnResult> {
+  const { chatChannelName, canvasChannelName } = context;
   const turnId = prompt.id;
-  const channel = ably.channels.get(channelName);
-  const earlier = conversation.turns.filter((turn) => turn.status !== 'running').slice(-MODEL_HISTORY_TURNS);
+  const canvasChannel = ably.channels.get(canvasChannelName);
+  const earlier = modelHistory(conversation.turns);
   const turn: StoredTurn = {
     id: turnId,
     user: prompt.user,
@@ -169,31 +543,36 @@ async function runTurn(channelName: string, prompt: PromptInput, conversation: S
     replies: [],
     actions: [],
     status: 'running',
+    ...(prompt.trigger ? { trigger: prompt.trigger } : {}),
   };
   conversation.turns.push(turn);
+  const turnResult: TurnResult = { plans: [] };
   const persistedUpTo = (serial: string | null | undefined) => {
     conversation.serial = newerSerial(conversation.serial, serial);
   };
   let step = 0;
 
   try {
-    persistedUpTo(await publishStatus<TurnEvent>(channelName, TURN_MESSAGE_NAME, { turnId, status: 'started' }));
+    persistedUpTo(await publishStatus<TurnEvent>(chatChannelName, TURN_MESSAGE_NAME, { turnId, status: 'started' }));
     // From here a client that loads rewinds to just after the prompt, and gets the whole reply.
-    persistedUpTo((await beginTurn({ channelName, prompt })).serial);
+    persistedUpTo((await beginTurn({ channelName: chatChannelName, prompt })).serial);
+    await updateActor(context, { status: 'thinking', statusText: 'Reading the canvas' });
 
-    let canvas = parseCanvas(await channel.object.get());
-    const collaborators = await listCollaborators(channelName);
+    let canvas = parseCanvas(await canvasChannel.object.get());
+    turnResult.canvasAtStart = canvas;
+    const collaborators = await listCollaborators(canvasChannelName);
     // The system prompt holds instructions only. The canvas goes into the conversation, where each
     // snapshot has a place in time: before the agent's changes here, and after them further down.
-    const system = buildSystemPrompt(collaborators);
+    const system = buildSystemPrompt(collaborators, context.identity);
     const messages: ModelMessage[] = [
       ...historyMessages(earlier),
       { role: 'user', content: buildUserPrompt(prompt, canvas) },
     ];
 
     for (; step < MAX_STEPS; step++) {
+      await updateActor(context, { status: 'thinking', statusText: step === 0 ? 'Thinking' : 'Checking the result' });
       const result = await streamStep({
-        channelName,
+        channelName: chatChannelName,
         turnId,
         step,
         system,
@@ -211,10 +590,12 @@ async function runTurn(channelName: string, prompt: PromptInput, conversation: S
       let applied = 0;
       for (const call of pending) {
         const plan = planToolCall(call, canvas, { newShapeId });
-        const outcome = await executePlan(channelName, plan);
+        await walkTo(context, targetShape(plan, canvas), describeActivity(call, plan, canvas));
+        const outcome = await executePlan(canvasChannelName, plan);
         if (outcome.ok) {
           canvas = applyPlan(canvas, plan);
           applied += 1;
+          turnResult.plans.push(plan);
         }
         const action: ActionEvent = {
           turnId,
@@ -223,7 +604,7 @@ async function runTurn(channelName: string, prompt: PromptInput, conversation: S
           ok: outcome.ok,
           summary: outcome.summary,
         };
-        const actionSerial = await publishStatus<ActionEvent>(channelName, ACTION_MESSAGE_NAME, action);
+        const actionSerial = await publishStatus<ActionEvent>(chatChannelName, ACTION_MESSAGE_NAME, action);
         turn.actions.push(action);
         persistedUpTo(actionSerial);
         toolResults.push({
@@ -240,20 +621,21 @@ async function runTurn(channelName: string, prompt: PromptInput, conversation: S
       // Read the canvas again, so the next step also sees what people changed in the meantime. It
       // follows the tool results, labelled as the state after the agent's own changes, so the model
       // does not take those changes for the starting point and make them again.
-      canvas = parseCanvas(await channel.object.get());
+      canvas = parseCanvas(await canvasChannel.object.get());
       messages.push({ role: 'user', content: buildCanvasUpdate(canvas, applied) });
     }
 
-    const completedSerial = await publishStatus<TurnEvent>(channelName, TURN_MESSAGE_NAME, { turnId, status: 'completed' });
+    const completedSerial = await publishStatus<TurnEvent>(chatChannelName, TURN_MESSAGE_NAME, { turnId, status: 'completed' });
     turn.status = 'completed';
     persistedUpTo(completedSerial);
+    await updateActor(context, { status: 'idle', statusText: '' });
   } catch (error) {
     const message = describeError(error);
     await CancellationScope.nonCancellable(async () => {
-      await abortStep({ channelName, turnId, step }).catch((abortError) =>
+      await abortStep({ channelName: chatChannelName, turnId, step }).catch((abortError) =>
         log.warn('abortStep failed', { error: describeError(abortError) }),
       );
-      const failedSerial = await publishStatus<TurnEvent>(channelName, TURN_MESSAGE_NAME, {
+      const failedSerial = await publishStatus<TurnEvent>(chatChannelName, TURN_MESSAGE_NAME, {
         turnId,
         status: 'failed',
         error: message,
@@ -261,31 +643,72 @@ async function runTurn(channelName: string, prompt: PromptInput, conversation: S
       turn.status = 'failed';
       turn.error = message;
       persistedUpTo(failedSerial);
-      await endTurn({ channelName });
+      await updateActor(context, { status: 'idle', statusText: isCancellation(error) ? '' : 'Something went wrong' });
     });
     if (isCancellation(error)) throw error;
     log.error('Turn failed', { turnId, error: message });
-    return;
   }
+  return turnResult;
+}
 
-  await endTurn({ channelName });
+/**
+ * The earlier turns the model is shown: the most recent ones, and always the first. For an agent
+ * on the canvas the first turn is its job, which has to stay in view however long the chat gets.
+ */
+function modelHistory(turns: StoredTurn[]): StoredTurn[] {
+  const finished = turns.filter((turn) => turn.status !== 'running');
+  if (finished.length <= MODEL_HISTORY_TURNS) return finished;
+  return [finished[0], ...finished.slice(-(MODEL_HISTORY_TURNS - 1))];
+}
+
+interface ActorUpdate {
+  x?: number;
+  y?: number;
+  status?: AgentStatus;
+  statusText?: string;
+  goal?: string;
+}
+
+/**
+ * Updates the agent's sprite in LiveObjects on the canvas channel. Best-effort: the sprite shows
+ * what the agent is doing, and a failed update must not fail the work itself. It also fails once
+ * the agent has been removed from the canvas, which is expected.
+ */
+async function updateActor(context: TurnContext, update: ActorUpdate): Promise<void> {
+  const { actorKey } = context;
+  if (!actorKey) return;
+  const ops: HttpObjectOperation[] = Object.entries(update).map(([key, value]) => ({
+    path: actorKey,
+    mapSet: { key, value: typeof value === 'number' ? { number: value } : { string: value } },
+  }));
+  try {
+    await statusAbly.channels.get(context.canvasChannelName).object.publish(ops);
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    log.warn('Agent sprite update failed', { error: describeError(error) });
+  }
+}
+
+/** Moves the agent's sprite beside the shape it is about to change, and says what it is doing there. */
+async function walkTo(context: TurnContext, shape: Shape | undefined, activity: string): Promise<void> {
+  if (!context.actorKey) return;
+  await updateActor(context, { ...(shape ? standBeside(shape) : {}), status: 'working', statusText: activity });
+  if (shape) await sleep(WALK_MS);
 }
 
 type Outcome = { ok: boolean; summary: string };
 
 /** Publishes a plan's operations to LiveObjects through the Ably Temporal plugin. */
-async function executePlan(channelName: string, plan: ActionPlan): Promise<Outcome> {
+async function executePlan(canvasChannelName: string, plan: ActionPlan): Promise<Outcome> {
   if (plan.type === 'error') return { ok: false, summary: plan.message };
-  const object = ably.channels.get(channelName).object;
+  const object = ably.channels.get(canvasChannelName).object;
 
   try {
-    if (plan.point) await pointAt({ channelName, ...plan.point }).catch(() => undefined);
-
     if (plan.type === 'create') {
       // A plain `mapCreate` cannot be deduplicated, so a retry could create the shape twice. The
       // id is computed in an activity first, and the create carries it, so a retry is a no-op.
       const { objectId, nonce, initialValue } = await prepareShapeCreate({
-        channelName,
+        channelName: canvasChannelName,
         entries: shapeEntries(plan.shape),
       });
       await object.publish([
@@ -335,12 +758,11 @@ async function publishStatus<T>(channelName: string, name: string, data: T): Pro
 }
 
 /** The names of the people in the canvas's space, read from presence over REST. */
-async function listCollaborators(channelName: string): Promise<string[]> {
+async function listCollaborators(canvasChannelName: string): Promise<string[]> {
   try {
-    const page = await statusAbly.channels.get(spaceChannelNameFor(channelName)).presence.get({ limit: 50 });
+    const page = await statusAbly.channels.get(spaceChannelNameFor(canvasChannelName)).presence.get({ limit: 50 });
     const names = new Set<string>();
     for (const member of page.items) {
-      if (member.clientId === AGENT_CLIENT_ID) continue;
       const name = (member.data as { profileUpdate?: { current?: { name?: unknown } } } | undefined)?.profileUpdate
         ?.current?.name;
       names.add(typeof name === 'string' && name ? name : member.clientId);

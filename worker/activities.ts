@@ -10,7 +10,6 @@ import { vercelAdaptor } from '@ably/ai-transport/vercel';
 import type { RealtimeChannelPool } from '@ably/pubsub-server';
 import type { ObjectValue } from '../shared/agent-actions.js';
 import type { PromptInput, StreamHeaders } from '../shared/protocol.js';
-import type { AgentPresence } from './agent-presence.js';
 import { canvasTools } from './tools.js';
 
 export interface ObjectIdGenerator {
@@ -24,7 +23,6 @@ export interface ObjectIdGenerator {
 export interface ActivityDeps {
   /** Shared realtime connections. Every activity publishes its stream through a handle. */
   pool: RealtimeChannelPool;
-  presence: AgentPresence;
   objectIds: ObjectIdGenerator;
   model: LanguageModel;
 }
@@ -62,28 +60,16 @@ export function stepMessageId(turnId: string, step: number): string {
 
 export type CanvasActivities = ReturnType<typeof createActivities>;
 
-export function createActivities({ pool, presence, objectIds, model }: ActivityDeps) {
-  const bestEffort = async (label: string, work: () => Promise<void>) => {
-    try {
-      await work();
-    } catch (error) {
-      console.warn(`[activities] ${label} failed`, error);
-    }
-  };
-
+export function createActivities({ pool, objectIds, model }: ActivityDeps) {
   return {
-    /**
-     * Starts a turn: the agent joins the canvas's space, and the user's prompt goes on the channel
-     * so every collaborator sees who asked for what.
-     */
+    /** Starts a turn: the user's prompt goes on the agent's chat channel, so everyone sees who asked for what. */
     async beginTurn({ channelName, prompt }: { channelName: string; prompt: PromptInput }): Promise<{ serial?: string }> {
-      await bestEffort('enter space', () => presence.enter(channelName, 'thinking'));
       const channel = pool.get(channelName);
       try {
         const message: UIMessage = {
           id: prompt.id,
           role: 'user',
-          metadata: { user: prompt.user, target: prompt.target },
+          metadata: { user: prompt.user, target: prompt.target, ...(prompt.trigger ? { trigger: prompt.trigger } : {}) },
           parts: [{ type: 'text', text: prompt.text }],
         };
         // The workflow stores the serial, so a client that loads now rewinds to just after the prompt.
@@ -114,14 +100,9 @@ export function createActivities({ pool, presence, objectIds, model }: ActivityD
       const signal = context.cancellationSignal;
       const channel = pool.get(channelName);
       const adaptor = vercelAdaptor(channel);
-      const heartbeat = setInterval(() => {
-        context.heartbeat();
-        // A long model step must not let this worker's membership of the space expire.
-        presence.touch(channelName);
-      }, 1000);
+      const heartbeat = setInterval(() => context.heartbeat(), 1000);
 
       try {
-        await bestEffort('update status', () => presence.enter(channelName, 'writing'));
         // A retry ends whatever the failed attempt left open before it streams the step again.
         if (attempt > 1) await adaptor.send({ type: 'abort' }, { headers: { ...headers } });
 
@@ -169,6 +150,24 @@ export function createActivities({ pool, presence, objectIds, model }: ActivityD
       }
     },
 
+    /**
+     * Asks the model one question and returns its whole answer. Nothing goes to a channel: an agent
+     * uses it to decide whether a change to the canvas is its business, before it takes a turn.
+     */
+    async askModel({ system, prompt }: { system: string; prompt: string }): Promise<string> {
+      const context = Context.current();
+      const heartbeat = setInterval(() => context.heartbeat(), 1000);
+      try {
+        const result = streamText({ model, system, prompt, abortSignal: context.cancellationSignal });
+        return await result.text;
+      } catch (error) {
+        if (context.cancellationSignal.aborted) throw context.cancellationSignal.reason;
+        throw error;
+      } finally {
+        clearInterval(heartbeat);
+      }
+    },
+
     /** Ends a step's response on the channel after its activity has failed for good. */
     async abortStep({
       channelName,
@@ -200,18 +199,6 @@ export function createActivities({ pool, presence, objectIds, model }: ActivityD
       entries: Record<string, { data: ObjectValue }>;
     }): Promise<{ objectId: string; nonce: string; initialValue: string }> {
       return objectIds.generateMapId(channelName, entries);
-    },
-
-    /** Moves the agent's cursor to the thing it is about to change. */
-    async pointAt({ channelName, x, y }: { channelName: string; x: number; y: number }): Promise<void> {
-      await bestEffort('set cursor', async () => {
-        await presence.enter(channelName, 'editing');
-        await presence.point(channelName, { x, y });
-      });
-    },
-
-    async endTurn({ channelName }: { channelName: string }): Promise<void> {
-      await bestEffort('leave space', () => presence.leave(channelName));
     },
   };
 }

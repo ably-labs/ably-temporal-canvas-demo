@@ -1,27 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import { buildCanvasUpdate, buildSystemPrompt, buildUserPrompt, describeShapeForModel } from '../../shared/agent-prompt';
 import {
+  AGENT_SIZE,
   DEFAULT_BACKGROUND,
   estimateTextWidth,
   hasEditableText,
   lineEndpoints,
   lineFromEndpoints,
   nextZ,
+  parseAgents,
   parseCanvas,
   readableTextColor,
   SHAPE_KINDS,
   snapLineAngle,
+  standBeside,
   textFontSize,
 } from '../../shared/canvas';
 import {
   canvasIdFromName,
   channelNameFor,
   isValidCanvasId,
+  agentWorkflowId,
+  isValidAgentId,
   resolveCanvasId,
   spaceChannelNameFor,
   workflowIdForCanvas,
 } from '../../shared/config';
-import { validatePrompt } from '../../shared/protocol';
+import { validateNewAgent, validatePrompt } from '../../shared/protocol';
 
 describe('parseCanvas', () => {
   it('reads shapes from the compact channel object, back to front', () => {
@@ -142,6 +147,52 @@ describe('lines', () => {
   });
 });
 
+describe('agents on the canvas', () => {
+  const root = {
+    shape_a: { kind: 'rectangle', x: 1, y: 2, width: 30, height: 40, color: '#22c55e' },
+    agent_b2: { name: 'Dot', x: 300, y: 200, color: '#ef4444', status: 'working', statusText: 'Drawing a circle', goal: 'Circles stay red.' },
+    agent_a1: { name: 'Pixel', x: 9000, y: -5, color: 'nope', status: 'dancing' },
+  };
+
+  it('reads agents from the channel object, beside the shapes, in a stable order', () => {
+    expect(parseAgents(root)).toEqual([
+      { id: 'a1', name: 'Pixel', x: 1200, y: 0, color: '#8b5cf6', status: 'idle', statusText: '', goal: '' },
+      { id: 'b2', name: 'Dot', x: 300, y: 200, color: '#ef4444', status: 'working', statusText: 'Drawing a circle', goal: 'Circles stay red.' },
+    ]);
+    expect(parseAgents(undefined)).toEqual([]);
+  });
+
+  it('keeps agents out of the shapes', () => {
+    expect(parseCanvas(root).shapes.map((shape) => shape.id)).toEqual(['a']);
+  });
+
+  it('stands an agent to the left of the shape it works on, level with its middle', () => {
+    expect(standBeside({ x: 600, y: 400, width: 200, height: 100 })).toEqual({ x: 600 - AGENT_SIZE / 2 - 10, y: 450 });
+  });
+
+  it('stands on the right when there is no room on the left, and stays inside the canvas', () => {
+    expect(standBeside({ x: 5, y: 400, width: 200, height: 100 })).toEqual({ x: 205 + AGENT_SIZE / 2 + 10, y: 450 });
+    const fullWidth = standBeside({ x: 0, y: 780, width: 1200, height: 20 });
+    expect(fullWidth.x).toBeGreaterThanOrEqual(AGENT_SIZE / 2);
+    expect(fullWidth.y).toBeLessThan(800 - AGENT_SIZE / 2);
+  });
+
+  it('names an agent\'s workflow, and so its channel, after the canvas and the agent', () => {
+    expect(agentWorkflowId('team-board', 'ab12cd34ef')).toBe('agent-team-board-ab12cd34ef');
+    expect(channelNameFor('ai:{workflowId}', agentWorkflowId('main', 'ab12cd34ef'))).toBe('ai:agent-main-ab12cd34ef');
+    for (const bad of ['', 'short', 'Has-Caps1', 'with space1', 'x'.repeat(17)]) expect(isValidAgentId(bad)).toBe(false);
+    expect(() => agentWorkflowId('main', 'bad id')).toThrow();
+  });
+
+  it('validates a new agent', () => {
+    const agent = { id: 'ab12cd34ef', name: '  Pixel  ', x: 10.4, y: 20.6, color: '#EF4444' };
+    expect(validateNewAgent(agent)).toEqual({ id: 'ab12cd34ef', name: 'Pixel', x: 10, y: 21, color: '#ef4444' });
+    for (const bad of [{ ...agent, id: 'no' }, { ...agent, name: ' ' }, { ...agent, x: NaN }, { ...agent, color: 'red' }, undefined]) {
+      expect(() => validateNewAgent(bad)).toThrow();
+    }
+  });
+});
+
 describe('naming', () => {
   it('maps a canvas to its workflow and channel', () => {
     expect(workflowIdForCanvas('main')).toBe('canvas-main');
@@ -193,10 +244,16 @@ describe('validatePrompt', () => {
       text: 'make it red',
       target: { type: 'point', x: 11, y: 20 },
     });
+    // One shape, as older clients sent it, becomes a selection of one.
     expect(validatePrompt({ ...base, target: { type: 'shape', shapeId: 'a1', extra: true } }).target).toEqual({
-      type: 'shape',
-      shapeId: 'a1',
+      type: 'shapes',
+      shapeIds: ['a1'],
     });
+    expect(validatePrompt({ ...base, target: { type: 'shapes', shapeIds: ['a1', 'b2', 'a1', 7] } }).target).toEqual({
+      type: 'shapes',
+      shapeIds: ['a1', 'b2'],
+    });
+    expect(validatePrompt({ ...base, target: { type: 'shapes', shapeIds: [] } }).target).toEqual({ type: 'canvas' });
     expect(validatePrompt({ ...base, target: { type: 'nonsense' } }).target).toEqual({ type: 'canvas' });
   });
 
@@ -232,11 +289,32 @@ describe('agent prompts', () => {
     expect(request.indexOf('"id":"a1"')).toBeLessThan(request.indexOf('make it blue'));
   });
 
-  it('says what the user pointed at', () => {
+  it('says what the user selected or pointed at', () => {
+    expect(ask({ type: 'shapes', shapeIds: ['a1'] })).toContain('selected the shape with id "a1" (a #ef4444 ellipse)');
     expect(ask({ type: 'shape', shapeId: 'a1' })).toContain('id "a1" (a #ef4444 ellipse)');
-    expect(ask({ type: 'shape', shapeId: 'gone' })).toContain('since been deleted');
+    expect(ask({ type: 'shapes', shapeIds: ['gone'] })).toContain('since been deleted');
     expect(ask({ type: 'point', x: 40, y: 50 })).toContain('x=40, y=50');
     expect(ask({ type: 'canvas' })).toContain('whole canvas');
+  });
+
+  it('lists every selected shape, and says the request is about all of them', () => {
+    const two = parseCanvas({
+      shape_a1: { kind: 'ellipse', x: 1, y: 2, width: 30, height: 40, color: '#ef4444', z: 1 },
+      shape_b2: { kind: 'rectangle', x: 5, y: 6, width: 30, height: 40, color: '#22c55e', z: 2 },
+    });
+    const request = buildUserPrompt({ id: 'p', text: 'align them', user, target: { type: 'shapes', shapeIds: ['a1', 'b2', 'gone'] } }, two);
+    expect(request).toContain('selected 2 shapes');
+    expect(request).toContain('"a1" (a #ef4444 ellipse), "b2" (a #22c55e rectangle)');
+    expect(request).toContain('1 more has since been deleted');
+    expect(request).toContain('about all of them');
+  });
+
+  it('tells an agent on the canvas who it is and that its first message is its job', () => {
+    const system = buildSystemPrompt([], { name: 'Pixel', embodied: true });
+    expect(system).toContain('You are Pixel');
+    expect(system).toContain('first message of this conversation is the job');
+    expect(buildSystemPrompt([])).toContain('You are Canvas Agent');
+    expect(buildSystemPrompt([])).not.toContain('first message of this conversation');
   });
 
   it('labels the canvas after tool calls as already including the agent\'s own changes', () => {

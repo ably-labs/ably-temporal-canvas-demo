@@ -4,13 +4,12 @@
  */
 import { fileURLToPath } from 'node:url';
 import { type NativeConnection, Worker } from '@temporalio/worker';
-import { createHttpClient, createRealtimeChannelPool, createRealtimeClient } from '@ably/pubsub-server';
+import { createHttpClient, createRealtimeChannelPool } from '@ably/pubsub-server';
 import { LiveObjects } from '@ably/pubsub-server/liveobjects';
 import { AblyHttpPlugin } from '@ably/pubsub-server/temporal';
 import type { LanguageModel } from 'ai';
-import { AGENT_CLIENT_ID, TASK_QUEUE } from '../shared/config.js';
+import { TASK_QUEUE } from '../shared/config.js';
 import { createActivities, type ObjectIdGenerator } from './activities.js';
-import { createAgentPresence } from './agent-presence.js';
 
 export interface CanvasWorkerOptions {
   connection: NativeConnection;
@@ -34,21 +33,13 @@ export async function createCanvasWorker(options: CanvasWorkerOptions): Promise<
   const pool = createRealtimeChannelPool({ key: ablyApiKey }, { size: options.poolSize ?? 2 });
   await pool.open();
 
-  // The agent's Spaces membership needs a connection that can enter presence, which a pool handle cannot.
-  const presenceClient = createRealtimeClient({ key: ablyApiKey, clientId: AGENT_CLIENT_ID });
-  const presence = createAgentPresence(presenceClient);
-
   const httpClient = createHttpClient({ key: ablyApiKey, plugins: { LiveObjects } });
   const objectIds: ObjectIdGenerator = {
     generateMapId: (channelName, entries) =>
       httpClient.channels.get(channelName).object.generateObjectId({ mapCreate: { semantics: 'lww', entries } }),
   };
 
-  const closeAbly = async () => {
-    await presence.close();
-    presenceClient.close();
-    await pool.close();
-  };
+  const closeAbly = () => pool.close();
 
   let worker: Worker;
   try {
@@ -57,7 +48,7 @@ export async function createCanvasWorker(options: CanvasWorkerOptions): Promise<
       namespace,
       taskQueue: options.taskQueue ?? TASK_QUEUE,
       workflowsPath: fileURLToPath(new URL('./workflows.ts', import.meta.url)),
-      activities: createActivities({ pool, presence, objectIds, model }),
+      activities: createActivities({ pool, objectIds, model }),
       // Lets workflow code call Ably: canvas reads and writes, status messages, presence checks.
       plugins: [new AblyHttpPlugin({ clientOptions: { key: ablyApiKey, plugins: { LiveObjects } } })],
       // Send each activity heartbeat within a second, so a cancel reaches a streaming step quickly.

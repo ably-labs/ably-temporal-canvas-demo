@@ -5,7 +5,17 @@
 import { useCallback, useMemo } from 'react';
 import { LiveMap, type LiveMapPathObject, type Value } from '@ably/pubsub-device/liveobjects';
 import { useObject } from '@ably/pubsub-device/liveobjects/react';
-import { type CanvasSnapshot, nextZ, parseCanvas, type Shape, type ShapeKind, shapeKey } from '../../shared/canvas';
+import {
+  type AgentActor,
+  agentKey,
+  type CanvasSnapshot,
+  nextZ,
+  parseAgents,
+  parseCanvas,
+  type Shape,
+  type ShapeKind,
+  shapeKey,
+} from '../../shared/canvas';
 
 export type ShapePatch = Partial<Omit<Shape, 'id'>>;
 
@@ -18,22 +28,34 @@ export interface CanvasApi {
   updateShape(id: string, patch: ShapePatch): void;
   removeShape(id: string): void;
   setBackground(color: string): void;
+  /** The agents on the canvas. Each is an object in LiveObjects, beside the shapes. */
+  agents: AgentActor[];
+  /** Puts an agent's sprite on the canvas. Its workflow moves it and sets its status from then on. */
+  addAgent(agent: AgentActor): void;
+  moveAgent(id: string, position: { x: number; y: number }): void;
+  removeAgent(id: string): void;
 }
 
 const report = (action: string) => (error: unknown) => console.error(`[canvas] ${action} failed`, error);
 
-export function useCanvas(): CanvasApi {
+/**
+ * @param onEdit Called each time this person changes a shape or the background. The workspace
+ *   uses it to tell the canvas's agents, which cannot see LiveObjects changes for themselves.
+ */
+export function useCanvas(onEdit?: () => void): CanvasApi {
   const { value, object, error } = useObject();
   const canvas = useMemo(() => parseCanvas(value), [value]);
+  const agents = useMemo(() => parseAgents(value), [value]);
 
   const addShape = useCallback(
     (shape: Omit<Shape, 'id' | 'z'>) => {
       const id = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
       const full: Shape = { ...shape, id, z: nextZ(parseCanvas(object?.compact()).shapes) };
       object?.set(shapeKey(id), LiveMap.create({ ...full })).catch(report('add shape'));
+      onEdit?.();
       return id;
     },
-    [object],
+    [object, onEdit],
   );
 
   const updateShape = useCallback(
@@ -48,25 +70,60 @@ export function useCanvas(): CanvasApi {
           }
         })
         .catch(report('update shape'));
+      onEdit?.();
     },
-    [object],
+    [object, onEdit],
   );
 
   const removeShape = useCallback(
     (id: string) => {
       object?.remove(shapeKey(id)).catch(report('remove shape'));
+      onEdit?.();
     },
-    [object],
+    [object, onEdit],
   );
 
   const setBackground = useCallback(
     (color: string) => {
       object?.set('background', color).catch(report('set background'));
+      onEdit?.();
+    },
+    [object, onEdit],
+  );
+
+  const addAgent = useCallback(
+    (agent: AgentActor) => {
+      const { id, ...fields } = agent;
+      object?.set(agentKey(id), LiveMap.create({ ...fields })).catch(report('add agent'));
+    },
+    [object],
+  );
+
+  const moveAgent = useCallback(
+    (id: string, position: { x: number; y: number }) => {
+      const agent = object?.get(agentKey(id)) as LiveMapPathObject<Record<string, Value>> | undefined;
+      agent
+        ?.batch((context) => {
+          context.set('x', Math.round(position.x));
+          context.set('y', Math.round(position.y));
+        })
+        .catch(report('move agent'));
+    },
+    [object],
+  );
+
+  const removeAgent = useCallback(
+    (id: string) => {
+      object?.remove(agentKey(id)).catch(report('remove agent'));
     },
     [object],
   );
 
   return {
+    agents,
+    addAgent,
+    moveAgent,
+    removeAgent,
     canvas,
     ready: object !== undefined,
     error: error ? error.message : null,

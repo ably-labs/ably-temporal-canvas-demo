@@ -43,8 +43,29 @@ export interface AgentFeed {
   markFailed(turnId: string, error: string): void;
 }
 
-export function useAgentFeed(channelName: string, stored: StoredConversation): AgentFeed {
+export interface AgentFeedOptions {
+  /**
+   * The hook owns the channel: it sets the rewind itself, and detaches when it unmounts. An agent's
+   * chat channel is used this way. The canvas channel is not: `ChannelProvider` sets its options,
+   * and it stays attached for the canvas state.
+   */
+  ownsChannel?: boolean;
+}
+
+/**
+ * Channels this hook owns that are still detaching, by name. Opening a chat again, or React
+ * running an effect twice in development, must wait for the detach before it attaches, or the
+ * attach is rejected by the detach it overlaps.
+ */
+const detaching = new Map<string, Promise<unknown>>();
+
+/** How many messages to replay on a chat channel when there is no stored serial to rewind to. */
+const REWIND_WITHOUT_SERIAL = '100';
+
+export function useAgentFeed(channelName: string, stored: StoredConversation, options: AgentFeedOptions = {}): AgentFeed {
   const client = usePubSubClient();
+  const { ownsChannel = false } = options;
+  const storedSerial = stored.serial;
   const [state, dispatch] = useReducer(reduceFeed, stored, feedFromStored);
 
   useEffect(() => {
@@ -63,13 +84,14 @@ export function useAgentFeed(channelName: string, stored: StoredConversation): A
       if (!event) return;
       const headers = (message.extras?.headers ?? {}) as Partial<StreamHeaders>;
       if (event.type === 'user-message') {
-        const metadata = event.message.metadata as { user?: PromptUser; target?: PromptTarget } | undefined;
+        const metadata = event.message.metadata as { user?: PromptUser; target?: PromptTarget; trigger?: 'change' } | undefined;
         dispatch({
           type: 'prompt',
           id: event.message.id,
           text: textOf(event.message as UIMessage),
           user: metadata?.user,
           target: metadata?.target,
+          trigger: metadata?.trigger,
         });
         return;
       }
@@ -90,13 +112,43 @@ export function useAgentFeed(channelName: string, stored: StoredConversation): A
 
     // Subscribe before the channel attaches, because the rewound messages arrive as it attaches.
     // Under ChannelProvider, subscribing does not attach the channel, so attach it afterwards.
-    const channel = client.channels.get(channelName);
-    channel
-      .subscribe(onMessage)
-      .then(() => channel.attach())
-      .catch((error) => console.error('[feed] subscribe failed', error));
-    return () => channel.unsubscribe(onMessage);
-  }, [client, channelName]);
+    let channel = client.channels.get(channelName);
+    let closed = false;
+    const open = async () => {
+      if (ownsChannel) {
+        await detaching.get(channelName);
+        if (closed) return;
+        // Rewind to the stored serial. An agent that was added a moment ago has no stored serial
+        // yet, and may already have published: replay its channel from the start instead, which
+        // is safe because the channel holds nothing but this agent's chat.
+        const channelOptions = { params: { rewind: storedSerial ?? REWIND_WITHOUT_SERIAL } };
+        try {
+          channel = client.channels.get(channelName, channelOptions);
+        } catch {
+          await channel.setOptions(channelOptions);
+        }
+      }
+      if (closed) return;
+      await channel.subscribe(onMessage);
+      await channel.attach();
+    };
+    open().catch((error) => {
+      if (!closed) console.error('[feed] subscribe failed', error);
+    });
+
+    return () => {
+      closed = true;
+      channel.unsubscribe(onMessage);
+      // Detach, so the channel rewinds again the next time this agent's chat is opened.
+      if (ownsChannel) {
+        const done = channel.detach().catch(() => undefined);
+        detaching.set(channelName, done);
+        done.then(() => {
+          if (detaching.get(channelName) === done) detaching.delete(channelName);
+        });
+      }
+    };
+  }, [client, channelName, ownsChannel, storedSerial]);
 
   return {
     turns: turnsOf(state),

@@ -5,12 +5,12 @@
 
 export const TASK_QUEUE = 'canvas-agent';
 export const CANVAS_WORKFLOW_TYPE = 'canvasWorkflow';
+export const AGENT_WORKFLOW_TYPE = 'agentWorkflow';
 export const DEFAULT_CHANNEL_TEMPLATE = 'ai:{workflowId}';
 export const DEFAULT_MODEL = 'anthropic/claude-sonnet-4.5';
 
-/** The clientId every worker uses when the agent enters a canvas's space. */
-export const AGENT_CLIENT_ID = 'canvas-agent';
-export const AGENT_NAME = 'Canvas Agent';
+/** The canvas's own agent. It has no sprite: people talk to it in the panel beside the canvas. */
+export const CANVAS_AGENT_NAME = 'Canvas Agent';
 
 export const DEFAULT_CANVAS_NAME = 'main';
 
@@ -48,6 +48,22 @@ export function resolveCanvasId(fromUrl: string | null | undefined, fromEnv: str
 export function workflowIdForCanvas(canvasId: string): string {
   if (!isValidCanvasId(canvasId)) throw new Error(`Invalid canvas id: ${String(canvasId)}`);
   return `canvas-${canvasId}`;
+}
+
+const AGENT_ID_PATTERN = /^[a-z0-9]{6,16}$/;
+
+export function isValidAgentId(agentId: unknown): agentId is string {
+  return typeof agentId === 'string' && AGENT_ID_PATTERN.test(agentId);
+}
+
+/**
+ * An agent on the canvas is a child workflow of the canvas's workflow. Its workflow id names its
+ * own channel, which carries its chat, through the same CHANNEL_NAMESPACE template.
+ */
+export function agentWorkflowId(canvasId: string, agentId: string): string {
+  if (!isValidCanvasId(canvasId)) throw new Error(`Invalid canvas id: ${String(canvasId)}`);
+  if (!isValidAgentId(agentId)) throw new Error(`Invalid agent id: ${String(agentId)}`);
+  return `agent-${canvasId}-${agentId}`;
 }
 
 /**

@@ -12,21 +12,20 @@ import { LiveObjects } from '@ably/pubsub-server/liveobjects';
 import { vercelDecoder } from '@ably/ai-transport/vercel';
 import type { LanguageModel } from 'ai';
 import { shapeEntries } from '../../shared/agent-actions.js';
-import { parseCanvas, type Shape, shapeKey } from '../../shared/canvas.js';
+import { agentKey, parseAgents, parseCanvas, type Shape, shapeKey } from '../../shared/canvas.js';
 import {
   ACTION_MESSAGE_NAME,
-  AGENT_CLIENT_ID,
   CANVAS_WORKFLOW_TYPE,
   channelNameFor,
   DEFAULT_MODEL,
-  spaceChannelNameFor,
   TURN_MESSAGE_NAME,
+  agentWorkflowId,
   workflowIdForCanvas,
 } from '../../shared/config.js';
 import { replyText } from '../../shared/conversation.js';
 import type { ActionEvent, PromptInput, StoredConversation, StreamHeaders, TurnEvent } from '../../shared/protocol.js';
 import { createCanvasWorker } from '../../worker/create-worker.js';
-import type { CanvasWorkflowState } from '../../worker/workflows.js';
+import type { AgentWorkflowState, CanvasWorkflowState } from '../../worker/workflows.js';
 import { ablyApiKey, liveModel, temporalCliPath } from '../support/env.js';
 import { type ScriptedStep, scriptedModel } from '../support/mock-model.js';
 
@@ -48,7 +47,6 @@ interface Observed {
   events: { type: string; headers: Partial<StreamHeaders>; delta?: string; messageId?: string }[];
   actions: ActionEvent[];
   turns: TurnEvent[];
-  agentSeenInSpace: boolean;
 }
 
 describe.skipIf(!ablyApiKey)('canvas agent', () => {
@@ -70,7 +68,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
 
   /** Subscribes the way a browser does: a decoder for the agent's stream, plus the status messages. */
   async function observe(client: typeof realtime, channelName: string, rewind?: string, onAction?: () => void) {
-    const observed: Observed = { events: [], actions: [], turns: [], agentSeenInSpace: false };
+    const observed: Observed = { events: [], actions: [], turns: [] };
     const decoder = vercelDecoder();
     decoder.onEvent(({ event, message }) => {
       if (!event) return;
@@ -114,10 +112,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     let firstAction: () => void = () => undefined;
     const firstActionSeen = new Promise<void>((resolve) => (firstAction = resolve));
     const { observed, stop } = await observe(realtime, channelName, undefined, firstAction);
-    const space = realtime.channels.get(spaceChannelNameFor(channelName));
-    await space.presence.subscribe((member) => {
-      if (member.clientId === AGENT_CLIENT_ID && member.action !== 'leave') observed.agentSeenInSpace = true;
-    });
 
     const { worker, run } = await createCanvasWorker({
       connection: env.nativeConnection,
@@ -131,7 +125,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     const prompt: PromptInput = {
       id: randomUUID(),
       text,
-      target: { type: 'shape', shapeId: seedShape.id },
+      target: { type: 'shapes', shapeIds: [seedShape.id] },
       user: { clientId: 'user-test0001', name: 'Tess' },
     };
 
@@ -161,9 +155,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
 
       const state = await handle.query<CanvasWorkflowState>('state');
       const canvas = parseCanvas(await object.get());
-      const agentStillInSpace = (await http.channels.get(spaceChannelNameFor(channelName)).presence.get()).items.some(
-        (member) => member.clientId === AGENT_CLIENT_ID,
-      );
 
       // A client that opens once the turn is over rewinds to the final serial, and has nothing to catch up on.
       const stored = await handle.query<StoredConversation>('conversation');
@@ -174,10 +165,9 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       joinerClient?.close();
 
       await handle.terminate('test finished');
-      return { prompt, observed, state, stored, canvas, agentStillInSpace, joiner, afterCompletion: after.observed };
+      return { prompt, observed, state, stored, canvas, joiner, afterCompletion: after.observed };
     } finally {
       stop();
-      space.presence.unsubscribe();
       worker.shutdown();
       await running;
     }
@@ -203,7 +193,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       { text: 'I made the rectangle red and added a green circle.' },
     ];
     const { model, calls } = scriptedModel(script);
-    const { prompt, observed, state, stored, canvas, agentStillInSpace, afterCompletion } = await runPrompt(
+    const { prompt, observed, state, stored, canvas, afterCompletion } = await runPrompt(
       model,
       'Make it red and add a circle',
     );
@@ -251,10 +241,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     expect(afterTools).toContain(RED);
     expect(secondCall).toContain('The shape is now:');
 
-    // The agent joined the space for the turn and left afterwards.
-    expect(observed.agentSeenInSpace).toBe(true);
-    expect(agentStillInSpace).toBe(false);
-
     // The workflow stored the turn, with the serial of the last message it accounts for.
     expect(state.completedTurns).toBe(1);
     expect(stored.turns).toHaveLength(1);
@@ -262,7 +248,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       id: prompt.id,
       prompt: 'Make it red and add a circle',
       user: { name: 'Tess' },
-      target: { type: 'shape', shapeId: seedShape.id },
+      target: { type: 'shapes', shapeIds: [seedShape.id] },
       replies: ['On it.', 'I made the rectangle red and added a green circle.'],
       status: 'completed',
     });
@@ -312,6 +298,340 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     expect(`${replyText(snapshot.turns[0])} ${streamedText(joined)}`).toBe(streamedText(observed));
     const actionIds = new Set([...snapshot.turns[0].actions, ...joined.actions].map((action) => action.toolCallId));
     expect([...actionIds].sort()).toEqual(observed.actions.map((action) => action.toolCallId).sort());
+  });
+
+  it.skipIf(liveModel)('runs an agent on the canvas as a child workflow with its own chat and a sprite', async () => {
+    const canvasId = `test-${randomUUID().slice(0, 8)}`;
+    const workflowId = workflowIdForCanvas(canvasId);
+    const template = process.env.CHANNEL_NAMESPACE;
+    const canvasChannelName = channelNameFor(template, workflowId);
+    const taskQueue = `test-${canvasId}`;
+    const object = http.channels.get(canvasChannelName).object;
+    const agent = { id: 'ag3nt001', name: 'Pixel', x: 600, y: 400, color: '#8b5cf6' };
+    const childId = agentWorkflowId(canvasId, agent.id);
+    const agentChannelName = channelNameFor(template, childId);
+
+    // The browser creates the shape and the agent's sprite in LiveObjects before it asks for the agent.
+    await object.publish({ path: shapeKey(seedShape.id), mapCreate: { semantics: 'lww', entries: shapeEntries(seedShape) } });
+    await object.publish({
+      path: agentKey(agent.id),
+      mapCreate: {
+        semantics: 'lww',
+        entries: {
+          name: { data: { string: agent.name } },
+          x: { data: { number: agent.x } },
+          y: { data: { number: agent.y } },
+          color: { data: { string: agent.color } },
+          status: { data: { string: 'thinking' } },
+          statusText: { data: { string: 'Starting' } },
+        },
+      },
+    });
+
+    // Record every state the sprite passes through.
+    const sprite: string[] = [];
+    const spriteClient = createRealtimeClient({ key: ablyApiKey, plugins: { LiveObjects } });
+    const spriteChannel = spriteClient.channels.get(canvasChannelName, { modes: ['OBJECT_SUBSCRIBE'] });
+    const root = await spriteChannel.object.get();
+    root.subscribe(() => {
+      const [actor] = parseAgents(root.compact());
+      if (!actor) return sprite.push('removed');
+      const entry = `${actor.status}|${actor.statusText}|${actor.x},${actor.y}`;
+      if (sprite.at(-1) !== entry) sprite.push(entry);
+    });
+
+    const chat = await observe(realtime, agentChannelName);
+    const canvasChat = await observe(realtime, canvasChannelName);
+    const { model, calls } = scriptedModel([
+      { text: 'Recolouring it now. ', toolCalls: [{ toolName: 'update_shape', input: { id: seedShape.id, color: RED } }] },
+      { text: 'The rectangle is red.' },
+      // After a message, the agent restates its job as a standing goal.
+      { text: '{"watch": true, "goal": "Every rectangle on the canvas is red."}' },
+      { text: 'Nothing more to do.' },
+      { text: '{"watch": true, "goal": "Every rectangle on the canvas is red."}' },
+    ]);
+    const { worker, run } = await createCanvasWorker({
+      connection: env.nativeConnection,
+      namespace: env.namespace ?? 'default',
+      ablyApiKey,
+      model,
+      taskQueue,
+    });
+    const running = run();
+    const user = { clientId: 'user-test0001', name: 'Tess' };
+    const job: PromptInput = { id: randomUUID(), text: 'Keep every rectangle red.', target: { type: 'point', x: agent.x, y: agent.y }, user };
+
+    try {
+      // Adding an agent signals the canvas's workflow, which starts the agent as a child.
+      const parent = await env.client.workflow.signalWithStart(CANVAS_WORKFLOW_TYPE, {
+        workflowId,
+        taskQueue,
+        args: [{ canvasId, channelName: canvasChannelName, channelTemplate: template }],
+        signal: 'addAgent',
+        signalArgs: [{ agent, job }],
+      });
+      const child = env.client.workflow.getHandle(childId);
+      const childState = async () => child.query<AgentWorkflowState>('state').catch(() => undefined);
+
+      // The job is the agent's first message, and it acts on it.
+      await expect.poll(async () => (await childState())?.completedTurns, { timeout: 60_000, interval: 250 }).toBe(1);
+      const afterJob = (await childState())!;
+      expect(afterJob).toMatchObject({ agentId: agent.id, name: 'Pixel', channelName: agentChannelName });
+      expect(afterJob.conversation.turns[0]).toMatchObject({
+        prompt: job.text,
+        status: 'completed',
+        replies: ['Recolouring it now.', 'The rectangle is red.'],
+      });
+      expect(parseCanvas(await object.get()).shapes[0].color).toBe(RED);
+      expect(JSON.stringify(calls()[0].prompt)).toContain('You are Pixel');
+
+      // It worked out what to keep true, and says so on its sprite for people to see.
+      await expect.poll(async () => (await childState())?.goal, { timeout: 30_000, interval: 250 }).toEqual({
+        watch: true,
+        goal: 'Every rectangle on the canvas is red.',
+      });
+      await expect.poll(async () => parseAgents(await object.get())[0]?.goal, { timeout: 15_000, interval: 250 }).toBe(
+        'Every rectangle on the canvas is red.',
+      );
+
+      // Its chat went to its own channel, and none of it to the canvas's channel.
+      expect(streamedText(chat.observed)).toBe('Recolouring it now. The rectangle is red.');
+      expect(chat.observed.actions.map((action) => action.tool)).toEqual(['update_shape']);
+      expect(chat.observed.turns.map((turn) => turn.status)).toEqual(['started', 'completed']);
+      expect(canvasChat.observed.events).toEqual([]);
+      expect(canvasChat.observed.turns).toEqual([]);
+
+      // The sprite said what the agent was doing, walked to the rectangle, and went back to idle.
+      const statuses = sprite.map((entry) => entry.split('|').slice(0, 2).join('|'));
+      expect(statuses).toEqual(expect.arrayContaining(['thinking|Reading the canvas', 'thinking|Thinking', 'working|Recolouring the rectangle']));
+      expect(sprite.at(-1)).toMatch(/^idle\|\|/);
+      expect(sprite.at(-1)).not.toContain(`${agent.x},${agent.y}`);
+
+      // The canvas's workflow knows its agents, and a later message goes straight to the agent.
+      expect((await parent.query<CanvasWorkflowState>('state')).agents).toEqual([
+        { id: agent.id, name: 'Pixel', workflowId: childId, channelName: agentChannelName },
+      ]);
+      await child.signal('prompt', { id: randomUUID(), text: 'Anything else?', target: { type: 'canvas' }, user });
+      await expect.poll(async () => (await childState())?.completedTurns, { timeout: 60_000, interval: 250 }).toBe(2);
+      // The job stays in what the model is shown.
+      expect(JSON.stringify(calls()[3].prompt)).toContain('Keep every rectangle red.');
+
+      // Removing the agent cancels its workflow and takes its sprite off the canvas.
+      await parent.signal('removeAgent', agent.id);
+      await expect.poll(async () => (await child.describe()).status.name, { timeout: 30_000, interval: 250 }).toBe('CANCELLED');
+      await expect.poll(async () => parseAgents(await object.get()).length, { timeout: 15_000, interval: 250 }).toBe(0);
+      expect((await parent.query<CanvasWorkflowState>('state')).agents).toEqual([]);
+      await parent.terminate('test finished');
+    } finally {
+      chat.stop();
+      canvasChat.stop();
+      spriteClient.close();
+      worker.shutdown();
+      await running;
+    }
+  });
+
+  /** A canvas with one agent on it, a worker, and what the agent's chat channel carries. */
+  async function canvasWithAgent(model: LanguageModel, jobText: string) {
+    const canvasId = `test-${randomUUID().slice(0, 8)}`;
+    const workflowId = workflowIdForCanvas(canvasId);
+    const template = process.env.CHANNEL_NAMESPACE;
+    const canvasChannelName = channelNameFor(template, workflowId);
+    const taskQueue = `test-${canvasId}`;
+    const object = http.channels.get(canvasChannelName).object;
+    const agent = { id: 'ag3nt001', name: 'Pixel', x: 600, y: 400, color: '#8b5cf6' };
+    const childId = agentWorkflowId(canvasId, agent.id);
+    const user = { clientId: 'user-test0001', name: 'Tess' };
+
+    await object.publish({
+      path: agentKey(agent.id),
+      mapCreate: {
+        semantics: 'lww',
+        entries: {
+          name: { data: { string: agent.name } },
+          x: { data: { number: agent.x } },
+          y: { data: { number: agent.y } },
+          color: { data: { string: agent.color } },
+          status: { data: { string: 'thinking' } },
+          statusText: { data: { string: 'Starting' } },
+        },
+      },
+    });
+    const chat = await observe(realtime, channelNameFor(template, childId));
+    const { worker, run } = await createCanvasWorker({
+      connection: env.nativeConnection,
+      namespace: env.namespace ?? 'default',
+      ablyApiKey,
+      model,
+      taskQueue,
+    });
+    const running = run();
+    const job: PromptInput = { id: randomUUID(), text: jobText, target: { type: 'point', x: agent.x, y: agent.y }, user };
+    const parent = await env.client.workflow.signalWithStart(CANVAS_WORKFLOW_TYPE, {
+      workflowId,
+      taskQueue,
+      args: [{ canvasId, channelName: canvasChannelName, channelTemplate: template }],
+      signal: 'addAgent',
+      signalArgs: [{ agent, job }],
+    });
+    const child = env.client.workflow.getHandle(childId);
+    const childState = async () => child.query<AgentWorkflowState>('state').catch(() => undefined);
+    const turnsDone = async (count: number) =>
+      expect.poll(async () => (await childState())?.completedTurns, { timeout: 90_000, interval: 250 }).toBe(count);
+
+    return {
+      object,
+      chat: chat.observed,
+      parent,
+      childState,
+      turnsDone,
+      /** A person adds a shape, and their browser reports the edit. */
+      async personAdds(shape: Shape) {
+        await object.publish({ path: shapeKey(shape.id), mapCreate: { semantics: 'lww', entries: shapeEntries(shape) } });
+        await parent.signal('canvasChanged', { by: user.name, hops: 0 });
+      },
+      async stop() {
+        chat.stop();
+        await parent.terminate('test finished').catch(() => undefined);
+        await child.terminate('test finished').catch(() => undefined);
+        worker.shutdown();
+        await running;
+      },
+    };
+  }
+
+  const blueTriangle: Shape = { ...seedShape, id: 'tri00001', kind: 'triangle', x: 500, y: 100, width: 140, height: 120 };
+  const redSquare: Shape = { ...seedShape, id: 'sqr00001', x: 800, y: 300, color: RED };
+
+  it.skipIf(liveModel)('lets an agent act on a canvas change it cares about, and ignore one it does not', async () => {
+    const { model, calls } = scriptedModel([
+      { text: 'I will watch for blue triangles.' },
+      { text: '{"watch": true, "goal": "Every blue triangle on the canvas is in the bottom left corner."}' },
+      // A blue triangle appears: the canvas no longer meets the goal, so the agent acts.
+      { text: 'The new triangle is blue and sits at the top.\nDECISION: ACT' },
+      { text: 'Collecting it. ', toolCalls: [{ toolName: 'update_shape', input: { id: blueTriangle.id, x: 20, y: 660 } }] },
+      { text: 'It is in the corner now.' },
+      // A red square appears: the goal does not cover it, and is still met.
+      { text: 'The only blue triangle is in the corner. The new shape is a red rectangle.\nDECISION: IGNORE' },
+    ]);
+    const setup = await canvasWithAgent(model, 'Whenever you find a blue triangle, hoard it in the bottom left corner.');
+    try {
+      await setup.turnsDone(1);
+
+      await setup.personAdds(blueTriangle);
+      await setup.turnsDone(2);
+      const afterTriangle = (await setup.childState())!;
+      const reaction = afterTriangle.conversation.turns[1];
+      expect(reaction).toMatchObject({ trigger: 'change', status: 'completed', user: { name: 'Canvas' } });
+      expect(reaction.prompt).toContain('Noticed a change by Tess');
+      expect(reaction.prompt).toContain('#3b82f6 triangle');
+      expect(reaction.replies).toEqual(['Collecting it.', 'It is in the corner now.']);
+      expect(parseCanvas(await setup.object.get()).shapes[0]).toMatchObject({ id: blueTriangle.id, x: 20, y: 660 });
+
+      // The goal was worked out from the job.
+      expect(JSON.stringify(calls()[1].prompt)).toContain('Whenever you find a blue triangle');
+      // The decision was made from the goal and from exactly what changed.
+      const decision = JSON.stringify(calls()[2].prompt);
+      expect(decision).toContain('Your standing goal: Every blue triangle on the canvas is in the bottom left corner.');
+      expect(decision).toContain('was added at x=500, y=100');
+      // The turn itself was told the goal is no longer met, and that it is not answering a person.
+      const turn = JSON.stringify(calls()[3].prompt);
+      expect(turn).toContain('This is not a message from a person');
+      expect(turn).toContain('Your standing goal: Every blue triangle');
+
+      await setup.personAdds(redSquare);
+      await expect.poll(() => calls().length, { timeout: 60_000, interval: 250 }).toBe(6);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      // It asked itself, decided not to act, and its chat shows nothing for it.
+      expect((await setup.childState())!.completedTurns).toBe(2);
+      expect(setup.chat.turns.filter((turn) => turn.status === 'started')).toHaveLength(2);
+      // What it did itself, moving the triangle, was not news to it: only the square was.
+      const second = JSON.stringify(calls()[5].prompt);
+      expect(second).toContain(`${RED} rectangle`);
+      expect(second).not.toContain('moved from');
+      expect(parseCanvas(await setup.object.get()).shapes).toHaveLength(2);
+    } finally {
+      await setup.stop();
+    }
+  });
+
+  it.skipIf(liveModel)('does not watch the canvas for a job that is done once and for all', async () => {
+    const { model, calls } = scriptedModel([
+      { text: 'Here is your house.' },
+      { text: '{"watch": false, "goal": "There is a house on the canvas."}' },
+    ]);
+    const setup = await canvasWithAgent(model, 'Draw a house.');
+    try {
+      await setup.turnsDone(1);
+      await expect.poll(async () => (await setup.childState())?.goal?.watch, { timeout: 30_000, interval: 250 }).toBe(false);
+
+      // The canvas changes, and the agent does not even ask the model about it.
+      await setup.personAdds(redSquare);
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      expect(calls()).toHaveLength(2);
+      expect((await setup.childState())!.completedTurns).toBe(1);
+      // Nothing on its sprite says it is keeping watch.
+      expect(parseAgents(await setup.object.get())[0].goal).toBe('');
+    } finally {
+      await setup.stop();
+    }
+  });
+
+  it.skipIf(!liveModel)('acts on changes its job covers and leaves the rest, with the real model', async () => {
+    const model = gateway(process.env.AGENT_MODEL ?? DEFAULT_MODEL);
+    const setup = await canvasWithAgent(
+      model,
+      'Whenever you find a blue triangle, collect it and hoard them in the bottom left corner of the canvas.',
+    );
+    const shapeNow = async (id: string) => parseCanvas(await setup.object.get()).shapes.find((shape) => shape.id === id);
+    try {
+      await setup.turnsDone(1);
+
+      // Not a blue triangle: the agent leaves it where it is, and says nothing.
+      await setup.personAdds(redSquare);
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      expect((await setup.childState())!.completedTurns).toBe(1);
+      expect(await shapeNow(redSquare.id)).toMatchObject({ x: redSquare.x, y: redSquare.y });
+
+      // A blue triangle: the agent collects it without being asked.
+      await setup.personAdds(blueTriangle);
+      await setup.turnsDone(2);
+      const collected = (await shapeNow(blueTriangle.id))!;
+      expect(collected.x).toBeLessThan(300);
+      expect(collected.y).toBeGreaterThan(500);
+      expect((await setup.childState())!.conversation.turns[1]).toMatchObject({ trigger: 'change', status: 'completed' });
+      expect(await shapeNow(redSquare.id)).toMatchObject({ x: redSquare.x, y: redSquare.y });
+    } finally {
+      await setup.stop();
+    }
+  });
+
+  it.skipIf(!liveModel)('keeps a job phrased as a one-off true as shapes are added, with the real model', async () => {
+    const model = gateway(process.env.AGENT_MODEL ?? DEFAULT_MODEL);
+    const setup = await canvasWithAgent(model, 'Order all shapes along the bottom of the canvas from smallest to largest.');
+    const shapes = async () => parseCanvas(await setup.object.get()).shapes;
+    const area = (shape: Shape) => shape.width * shape.height;
+    /** Every shape sits in the bottom half, and the shapes grow from left to right. */
+    const ordered = (all: Shape[]) => {
+      const row = [...all].sort((a, b) => a.x - b.x);
+      return all.every((shape) => shape.y + shape.height > 520) && row.every((shape, index) => index === 0 || area(row[index - 1]) <= area(shape));
+    };
+    try {
+      await setup.turnsDone(1);
+
+      // Two shapes appear, far from the bottom: the agent puts them in order without being asked.
+      await setup.personAdds({ ...seedShape, id: 'big00001', x: 700, y: 60, width: 240, height: 180 });
+      await setup.personAdds({ ...seedShape, id: 'sml00001', kind: 'ellipse', x: 300, y: 80, width: 80, height: 80, color: RED });
+      await expect.poll(async () => ordered(await shapes()), { timeout: 120_000, interval: 1000 }).toBe(true);
+
+      // A third appears, of a size between the two: it belongs in the middle of the row.
+      await setup.personAdds({ ...seedShape, id: 'mid00001', kind: 'triangle', x: 500, y: 200, width: 150, height: 120, color: '#22c55e' });
+      await expect.poll(async () => (await shapes()).length === 3 && ordered(await shapes()), { timeout: 120_000, interval: 1000 }).toBe(true);
+      const row = (await shapes()).sort((a, b) => a.x - b.x).map((shape) => shape.id);
+      expect(row).toEqual(['sml00001', 'mid00001', 'big00001']);
+    } finally {
+      await setup.stop();
+    }
   });
 
   it.skipIf(liveModel)('retries a failed model step and marks the retry for clients', async () => {

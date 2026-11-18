@@ -29,10 +29,24 @@ export function describeCanvas(canvas: CanvasSnapshot): string {
   ].join('\n');
 }
 
+/** Who the model is: the canvas's own agent, or an agent that people put on the canvas. */
+export interface AgentIdentity {
+  name: string;
+  /** True for an agent with a sprite on the canvas. */
+  embodied: boolean;
+}
+
 /** Instructions only. It is the same for every step of a turn. */
-export function buildSystemPrompt(collaborators: string[]): string {
+export function buildSystemPrompt(collaborators: string[], identity: AgentIdentity = { name: 'Canvas Agent', embodied: false }): string {
+  const who = identity.embodied
+    ? [
+        `You are ${identity.name}, an agent that lives on a shared drawing canvas as a small character. Several people, and other agents, edit the canvas at the same time.`,
+        'The first message of this conversation is the job you were given when you were added to the canvas. Do it, and keep to it when later messages ask for more.',
+        'Your job is a standing goal for the canvas, and you are told when the canvas changes. When a change leaves the canvas short of that goal, put it right without being asked. When it does not, leave the canvas alone.',
+      ]
+    : [`You are ${identity.name}, a collaborator on a shared drawing canvas that several people edit at the same time.`];
   return [
-    'You are Canvas Agent, a collaborator on a shared drawing canvas that several people edit at the same time.',
+    ...who,
     `The canvas is ${CANVAS_WIDTH} by ${CANVAS_HEIGHT} units. The origin is the top-left corner, x grows to the right and y grows downwards.`,
     "A shape's x and y are its top-left corner. Shapes are rectangle, ellipse, triangle, note or text.",
     'A note is a sticky note that shows its text. A text shape is one line of plain text with no background: its colour is the text colour, the font size is 0.6 times its height, and its width should be about 0.34 times its height for each character.',
@@ -57,17 +71,45 @@ export function buildSystemPrompt(collaborators: string[]): string {
 
 /** The request, with the canvas as it is before the agent does anything. */
 export function buildUserPrompt(prompt: PromptInput, canvas: CanvasSnapshot): string {
+  if (prompt.trigger === 'change') {
+    return [
+      'This is not a message from a person. The canvas has changed since you last looked at it, and it no longer meets your standing goal.',
+      prompt.goal ? `Your standing goal: ${prompt.goal}` : '',
+      '',
+      'What changed:',
+      ...(prompt.changes ?? []).map((change) => `- ${change}`),
+      '',
+      'The canvas right now, with those changes already in it, before you make any change of your own:',
+      describeCanvas(canvas),
+      '',
+      'Make the whole canvas meet your goal again. That can mean changing shapes you dealt with before, for example moving them to make room for a new one, and not only the shapes that changed.',
+      'Change only what the goal covers, and leave everything else as it is.',
+      'If on a closer look the canvas already meets the goal, say so in one short sentence and call no tools.',
+    ]
+      .filter((line, index) => line !== '' || index > 1)
+      .join('\n');
+  }
+
+  const { target, user } = prompt;
+  const selected = target.type === 'shapes' ? target.shapeIds : target.type === 'shape' ? [target.shapeId] : [];
   let context: string;
-  if (prompt.target.type === 'shape') {
-    const shapeId = prompt.target.shapeId;
-    const shape = canvas.shapes.find((candidate) => candidate.id === shapeId);
-    context = shape
-      ? `${prompt.user.name} selected the shape with id "${shape.id}" (a ${shape.color} ${shape.kind}) and asks:`
-      : `${prompt.user.name} selected a shape that has since been deleted and asks:`;
-  } else if (prompt.target.type === 'point') {
-    context = `${prompt.user.name} clicked the empty canvas at x=${prompt.target.x}, y=${prompt.target.y} and asks:`;
+  if (selected.length > 0) {
+    const found = selected.flatMap((id) => canvas.shapes.filter((shape) => shape.id === id));
+    const missing = selected.length - found.length;
+    const gone = missing === 0 ? '' : ` (${missing} more ${missing === 1 ? 'has' : 'have'} since been deleted)`;
+    if (found.length === 0) {
+      context = `${user.name} selected ${selected.length === 1 ? 'a shape that has' : 'shapes that have'} since been deleted and asks:`;
+    } else if (found.length === 1) {
+      const [shape] = found;
+      context = `${user.name} selected the shape with id "${shape.id}" (a ${shape.color} ${shape.kind})${gone} and asks:`;
+    } else {
+      const list = found.map((shape) => `"${shape.id}" (a ${shape.color} ${shape.kind})`).join(', ');
+      context = `${user.name} selected ${found.length} shapes, with ids ${list}${gone}. The request is about all of them. ${user.name} asks:`;
+    }
+  } else if (target.type === 'point') {
+    context = `${user.name} points at x=${target.x}, y=${target.y} on the canvas and asks:`;
   } else {
-    context = `${prompt.user.name} asks about the whole canvas:`;
+    context = `${user.name} asks about the whole canvas:`;
   }
   return ['The canvas right now, before you make any change:', describeCanvas(canvas), '', context, prompt.text].join('\n');
 }
@@ -84,4 +126,118 @@ export function buildCanvasUpdate(canvas: CanvasSnapshot, appliedChanges: number
     'Do not repeat a change that is already shown here. If the request is done, reply without calling tools.',
     describeCanvas(canvas),
   ].join('\n');
+}
+
+/**
+ * What an agent on the canvas keeps true, worked out from its job.
+ *
+ * A job is an instruction ("order all shapes along the bottom"). Whether a later change matters
+ * is hard to judge from an instruction, and easy to judge from the state the instruction is
+ * after ("every shape is in a row along the bottom, smallest to largest"). So an agent restates
+ * its job as that state once, and from then on checks the canvas against it.
+ */
+export interface StandingGoal {
+  /** Whether the agent keeps the goal true as the canvas changes. False for a job that is done once and for all. */
+  watch: boolean;
+  /** The state of the canvas the agent keeps, in one or two sentences that cover shapes added later. */
+  goal: string;
+}
+
+/** Asks the model to restate an agent's job as a standing goal. */
+export function buildGoalPrompt(input: { name: string; job: string; laterRequests: string[] }): { system: string; prompt: string } {
+  const system = [
+    `You are ${input.name}, an agent that lives on a shared drawing canvas. People and other agents keep changing the canvas after you have done your job.`,
+    'Restate your job as a standing goal: the state of the canvas that your job is there to bring about, described so that it can be checked at any later moment, whatever has been added or changed since.',
+    '',
+    'Set "watch" to true when shapes that are added or edited later could make that state untrue. That is the case when the job:',
+    '- is about all, every or any shape, or about every shape of some kind ("order all shapes", "make the circles blue", "whenever you find a triangle");',
+    '- sets a rule, an arrangement or a condition: an order, a grouping, an alignment, a spacing, a colour rule, labels, a limit;',
+    '- says whenever, always, keep, make sure, never, or the like.',
+    'A job written as a single command is still standing when it speaks of all shapes: "Order all shapes by size" means every shape, including ones added afterwards.',
+    '',
+    'Set "watch" to false only when the job is to make one particular thing, or to change particular shapes that exist now, so that nothing added or changed later can undo it or add to it: "draw a house", "make this rectangle red", "what is on the canvas?".',
+    'A later request that tells you to stop watching, or to do something once only, turns it off. When you are unsure, set it to true.',
+    '',
+    'Write "goal" as one or two plain sentences about the canvas, starting with what must be true, for example "Every shape on the canvas sits in one row along the bottom edge, ordered from smallest on the left to largest on the right." Include later requests that changed the job.',
+    'Answer with JSON on one line and nothing else: {"watch": true or false, "goal": "…"}',
+  ].join('\n');
+  const prompt = [
+    `Your job, as it was given to you: ${input.job}`,
+    input.laterRequests.length > 0 ? `Later requests to you, oldest first: ${input.laterRequests.map((request) => `"${request}"`).join('; ')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return { system, prompt };
+}
+
+/**
+ * Reads the model's answer to {@link buildGoalPrompt}. An answer that cannot be read means the
+ * agent watches, with its job as its goal: watching when it need not costs a little, and not
+ * watching when it should is the agent failing at its job.
+ */
+export function parseGoal(answer: string, job: string): StandingGoal {
+  const fallback: StandingGoal = { watch: true, goal: job };
+  const json = /\{[\s\S]*\}/.exec(answer)?.[0];
+  if (!json) return fallback;
+  try {
+    const parsed = JSON.parse(json) as { watch?: unknown; goal?: unknown };
+    const goal = typeof parsed.goal === 'string' && parsed.goal.trim() ? parsed.goal.trim().slice(0, 400) : job;
+    return { watch: parsed.watch !== false, goal };
+  } catch {
+    return fallback;
+  }
+}
+
+export const REACT = 'ACT';
+export const IGNORE = 'IGNORE';
+
+/**
+ * Asks an agent on the canvas whether the canvas still meets its standing goal, now that it has
+ * changed. It answers before it does anything, so a change that leaves the goal met costs one
+ * short reply and nothing appears in its chat. Only when it answers ACT does it take a turn.
+ *
+ * The question is about the state of the canvas, not about whether the change is relevant:
+ * "is every shape in the row?" has a checkable answer, and "does this change matter?" does not.
+ */
+export function buildReactionDecisionPrompt(input: {
+  name: string;
+  goal: string;
+  changes: string[];
+  canvas: CanvasSnapshot;
+}): { system: string; prompt: string } {
+  const system = [
+    `You are ${input.name}, an agent that lives on a shared drawing canvas. You keep a standing goal true while people and other agents change the canvas.`,
+    'The canvas has just changed. Check whether the canvas, as it is now, meets your goal.',
+    '- Check every shape your goal covers, starting with the ones that were added or edited. A shape that was just added has not been dealt with by you yet.',
+    '- If any shape your goal covers does not meet it, the goal is not met, even when everything else is in place.',
+    '- A change that undoes something you did means the goal is not met.',
+    '- The goal is met only if you can see that every shape it covers satisfies it. Changes to shapes the goal does not cover do not matter.',
+    '- When you cannot tell, treat the goal as not met.',
+    `Answer in at most three short sentences of checking, then a last line that is exactly "DECISION: ${REACT}" if the goal is not met and you must act, or "DECISION: ${IGNORE}" if the goal is met.`,
+  ].join('\n');
+  const prompt = [
+    `Your standing goal: ${input.goal}`,
+    '',
+    'What changed on the canvas since you last looked:',
+    ...input.changes.map((change) => `- ${change}`),
+    '',
+    'The canvas right now, with those changes in it:',
+    describeCanvas(input.canvas),
+  ].join('\n');
+  return { system, prompt };
+}
+
+/**
+ * Reads the model's answer: its last "DECISION:" line. An answer with no clear decision means act.
+ * The agent only asks when it has a goal to keep, and its turn can still find nothing to do.
+ */
+export function parseReactionDecision(answer: string): { act: boolean; reason: string } {
+  const reason = answer.trim().replace(/\s*DECISION:.*$/is, '').replace(/\s+/g, ' ').slice(0, 300);
+  const decisions = [...answer.matchAll(/DECISION:\W*(ACT|IGNORE)\b/gi)];
+  const last = decisions.at(-1);
+  if (last) return { act: last[1].toUpperCase() === REACT, reason };
+  // An older, one-line form of the answer: "ACT: reason" or "IGNORE: reason".
+  const line = /^\W*(ACT|IGNORE)\b\W*(.*)$/i.exec(answer.trim().split('\n')[0] ?? '');
+  if (line) return { act: line[1].toUpperCase() === REACT, reason: line[2].trim().slice(0, 300) };
+  return { act: true, reason };
 }

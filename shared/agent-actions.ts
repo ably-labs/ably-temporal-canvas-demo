@@ -248,6 +248,47 @@ export function planToolCall(call: AgentToolCall, canvas: CanvasSnapshot, contex
   }
 }
 
+/** What an agent is doing while it carries out a plan, in a few words, for the status under its sprite. */
+export function describeActivity(call: AgentToolCall, plan: ActionPlan, canvas: CanvasSnapshot): string {
+  if (plan.type === 'error') return 'Rethinking';
+  const input = asRecord(call.input);
+  const target = findShape(canvas, input.id);
+  switch (call.toolName as ToolName) {
+    case 'create_shape':
+      return plan.type === 'create' && plan.shape.kind === 'text' ? 'Writing text' : `Drawing ${withArticle(String(input.kind))}`;
+    case 'create_line':
+      return 'Drawing a line';
+    case 'update_shape': {
+      const what = target ? `the ${target.kind}` : 'a shape';
+      const keys = Object.keys(input).filter((key) => key !== 'id');
+      if (keys.every((key) => key === 'color')) return `Recolouring ${what}`;
+      if (keys.every((key) => key === 'x' || key === 'y')) return `Moving ${what}`;
+      if (keys.every((key) => key === 'width' || key === 'height' || key === 'x' || key === 'y')) return `Resizing ${what}`;
+      return `Changing ${what}`;
+    }
+    case 'delete_shape':
+      return target ? `Deleting the ${target.kind}` : 'Deleting a shape';
+    case 'set_background':
+      return 'Painting the background';
+    default:
+      return 'Working';
+  }
+}
+
+const withArticle = (noun: string): string => `${/^[aeiou]/i.test(noun) ? 'an' : 'a'} ${noun}`;
+
+/** The shape a plan is about, as it is before the plan is applied. An agent walks to it first. */
+export function targetShape(plan: ActionPlan, before: CanvasSnapshot): Shape | undefined {
+  if (plan.type === 'create') return plan.shape;
+  if (plan.type !== 'ops') return undefined;
+  for (const op of plan.ops) {
+    const key = 'mapRemove' in op ? op.mapRemove.key : op.path;
+    const shape = key === undefined ? undefined : before.shapes.find((candidate) => shapeKey(candidate.id) === key);
+    if (shape) return shape;
+  }
+  return undefined;
+}
+
 /** The shape a successful plan created or changed, as it is in the snapshot after the plan. */
 export function affectedShape(plan: ActionPlan, after: CanvasSnapshot): Shape | undefined {
   if (plan.type === 'create') return plan.shape;
