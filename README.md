@@ -10,7 +10,7 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
 
 | Tool | Key | What it does |
 | --- | --- | --- |
-| Select | `V` | Click a shape to select it, drag to move it. A panel over the canvas sets its fill and label, brings it to the front or deletes it. `Delete` removes the selection. |
+| Select | `V` | Click a shape to select it, drag to move it, and drag a corner handle to resize it (hold `Shift` to keep its proportions). A panel over the canvas sets its fill and label, brings it to the front or deletes it. `Delete` removes the selection. |
 | Rectangle, Ellipse, Triangle, Sticky note | `R`, `O`, `T`, `N` | Click to place a shape of the default size, or drag to draw one. The tool then returns to Select with the new shape selected. |
 | Ask AI | `A` | Click a shape or an empty spot to open a prompt for the agent about it, with suggested prompts. The tool stays active for the next request. |
 

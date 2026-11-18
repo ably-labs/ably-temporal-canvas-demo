@@ -4,6 +4,7 @@ import type { PromptTarget } from '../../shared/protocol';
 import { type CanvasApi, DEFAULT_SHAPE_SIZE } from '../hooks/useCanvas';
 import type { Identity } from '../lib/identity';
 import { type AiTarget, AiTooltip } from './AiTooltip';
+import { type Bounds, type Corner, cornerPoint, CORNERS, isCorner, resizeFromCorner } from '../lib/resize';
 import { CursorLayer, useLiveCursors } from './Cursors';
 import { ShapeView } from './ShapeView';
 import { StylePanel } from './StylePanel';
@@ -26,6 +27,15 @@ interface Drag {
   moved: boolean;
 }
 
+/** A shape being resized by one of its corners with the select tool. */
+interface Resize {
+  shapeId: string;
+  corner: Corner;
+  /** The shape's bounds when the drag began. The corner opposite `corner` stays where it was. */
+  start: Bounds;
+  bounds: Bounds;
+}
+
 /** A shape being drawn with a shape tool: the pointer went down at `start` and is now at `end`. */
 interface Draft {
   kind: ShapeKind;
@@ -34,6 +44,9 @@ interface Draft {
 }
 
 const DRAG_THRESHOLD = 3;
+/** The size of a resize handle, in screen pixels. */
+const HANDLE_SIZE = 10;
+const HANDLE_CURSOR: Record<Corner, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' };
 const WRITE_INTERVAL_MS = 40;
 /** A press that moves less than this places a shape of the default size instead of drawing one. */
 const MIN_DRAWN_SIZE = 12;
@@ -64,6 +77,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
   const [aiTarget, setAiTarget] = useState<AiTarget | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [resize, setResize] = useState<Resize | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [newShapeColor, setNewShapeColor] = useState(identity.color);
   const lastWrite = useRef(0);
@@ -95,6 +109,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
       setTool(next);
       setDraft(null);
       setDrag(null);
+      setResize(null);
       // Switching to the AI tool with a shape selected asks about that shape straight away.
       setAiTarget(next === 'ai' && selectedId ? { type: 'shape', shapeId: selectedId } : null);
       if (next !== 'select') setSelectedId(null);
@@ -165,6 +180,12 @@ export function Canvas({ api, identity, onAsk }: Props) {
       setDraft({ kind: tool, start: point, end: point });
       return;
     }
+    const corner = (event.target as Element).closest('[data-handle]')?.getAttribute('data-handle');
+    if (isCorner(corner) && selectedShape) {
+      const { x, y, width, height } = selectedShape;
+      setResize({ shapeId: selectedShape.id, corner, start: { x, y, width, height }, bounds: { x, y, width, height } });
+      return;
+    }
     if (shape) {
       setSelectedId(shape.id);
       setDrag({ shapeId: shape.id, offsetX: point.x - shape.x, offsetY: point.y - shape.y, x: shape.x, y: shape.y, moved: false });
@@ -178,6 +199,16 @@ export function Canvas({ api, identity, onAsk }: Props) {
     setCursor(point);
     if (tool === 'ai') setHoveredId(shapeIdAt(event));
     if (draft) return setDraft({ ...draft, end: point });
+    if (resize) {
+      // Shift keeps the shape's proportions.
+      const bounds = resizeFromCorner(resize.start, resize.corner, point, event.shiftKey);
+      setResize({ ...resize, bounds });
+      if (performance.now() - lastWrite.current > WRITE_INTERVAL_MS) {
+        lastWrite.current = performance.now();
+        updateShape(resize.shapeId, bounds);
+      }
+      return;
+    }
     if (!drag) return;
     const shape = findShape(drag.shapeId);
     if (!shape) return setDrag(null);
@@ -220,9 +251,18 @@ export function Canvas({ api, identity, onAsk }: Props) {
       if (drag.moved) updateShape(drag.shapeId, { x: drag.x, y: drag.y });
       setDrag(null);
     }
+    if (resize) {
+      updateShape(resize.shapeId, resize.bounds);
+      setResize(null);
+    }
   };
 
-  const positioned = (shape: Shape): Shape => (drag?.shapeId === shape.id ? { ...shape, x: drag.x, y: drag.y } : shape);
+  /** A shape where this client's gesture has it, ahead of the echo from LiveObjects. */
+  const positioned = (shape: Shape): Shape => {
+    if (resize?.shapeId === shape.id) return { ...shape, ...resize.bounds };
+    if (drag?.shapeId === shape.id) return { ...shape, x: drag.x, y: drag.y };
+    return shape;
+  };
 
   const ask = (text: string) => {
     if (!aiTarget) return;
@@ -230,12 +270,20 @@ export function Canvas({ api, identity, onAsk }: Props) {
     setAiTarget(null);
   };
 
-  const canvasCursor = tool === 'ai' ? AI_CURSOR : isShapeTool(tool) ? 'crosshair' : drag?.moved ? 'grabbing' : 'default';
+  const canvasCursor =
+    tool === 'ai' ? AI_CURSOR
+    : isShapeTool(tool) ? 'crosshair'
+    : resize ? HANDLE_CURSOR[resize.corner]
+    : drag?.moved ? 'grabbing'
+    : 'default';
+  // Handles keep their on-screen size whatever the canvas is scaled to.
+  const handleSize = HANDLE_SIZE / Math.max(scale, 0.01);
+  const handleShape = tool === 'select' && selectedShape && !drag?.moved ? positioned(selectedShape) : undefined;
   const draftShape: Shape | null =
     draft && draftBounds(draft).width >= 2 && draftBounds(draft).height >= 2
       ? { id: 'draft', kind: draft.kind, ...draftBounds(draft), color: newShapeColor, text: '', z: 0 }
       : null;
-  const showStylePanel = !drag?.moved && !draft && ((tool === 'select' && selectedShape) || isShapeTool(tool));
+  const showStylePanel = !drag?.moved && !resize && !draft && ((tool === 'select' && selectedShape) || isShapeTool(tool));
 
   return (
     <div className="flex h-full w-full flex-col items-center gap-3">
@@ -271,6 +319,39 @@ export function Canvas({ api, identity, onAsk }: Props) {
                 cursor={tool === 'select' ? 'grab' : undefined}
               />
             ))}
+            {handleShape && (
+              <g data-testid="resize-handles">
+                <rect
+                  x={handleShape.x}
+                  y={handleShape.y}
+                  width={handleShape.width}
+                  height={handleShape.height}
+                  fill="none"
+                  stroke="#2563eb"
+                  strokeWidth={1 / Math.max(scale, 0.01)}
+                  pointerEvents="none"
+                />
+                {CORNERS.map((corner) => {
+                  const point = cornerPoint(handleShape, corner);
+                  return (
+                    <rect
+                      key={corner}
+                      data-handle={corner}
+                      data-testid={`resize-${corner}`}
+                      x={point.x - handleSize / 2}
+                      y={point.y - handleSize / 2}
+                      width={handleSize}
+                      height={handleSize}
+                      rx={handleSize / 5}
+                      fill="#ffffff"
+                      stroke="#2563eb"
+                      strokeWidth={1.5 / Math.max(scale, 0.01)}
+                      style={{ cursor: HANDLE_CURSOR[corner] }}
+                    />
+                  );
+                })}
+              </g>
+            )}
             {draftShape && (
               <g opacity={0.6} pointerEvents="none" data-testid="draft-shape">
                 <ShapeView shape={draftShape} selected={false} aiHighlight={false} />
