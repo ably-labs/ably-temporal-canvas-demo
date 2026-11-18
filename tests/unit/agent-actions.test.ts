@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type ActionPlan, applyPlan, planToolCall, shapeEntries } from '../../shared/agent-actions';
+import { type ActionPlan, affectedShape, applyPlan, planToolCall, shapeEntries } from '../../shared/agent-actions';
 import { CANVAS_HEIGHT, CANVAS_WIDTH, type CanvasSnapshot, type Shape } from '../../shared/canvas';
 
 const shape = (overrides: Partial<Shape> = {}): Shape => ({
@@ -104,6 +104,24 @@ describe('applyPlan', () => {
   it('leaves the snapshot alone for a plan that failed', () => {
     const snapshot = canvas(shape());
     expect(applyPlan(snapshot, { type: 'error', message: 'no' })).toBe(snapshot);
+  });
+});
+
+describe('affectedShape', () => {
+  it('is the shape after the change, so the model is shown the result of its own call', () => {
+    const before = canvas(shape());
+    const resize = plan('update_shape', { id: 'a1', width: 320, height: 200 }, before);
+    expect(affectedShape(resize, applyPlan(before, resize))).toMatchObject({ id: 'a1', width: 320, height: 200 });
+
+    const create = plan('create_shape', { kind: 'note', x: 10, y: 10, width: 100, height: 100, color: '#eab308' }, before);
+    expect(affectedShape(create, applyPlan(before, create))).toMatchObject({ id: 'new1', kind: 'note' });
+  });
+
+  it('is nothing for a delete, a background change or a failed plan', () => {
+    const before = canvas(shape());
+    for (const result of [plan('delete_shape', { id: 'a1' }), plan('set_background', { color: '#0f172a' }), plan('delete_shape', { id: 'nope' })]) {
+      expect(affectedShape(result, applyPlan(before, result))).toBeUndefined();
+    }
   });
 });
 

@@ -220,6 +220,14 @@ export function planToolCall(call: AgentToolCall, canvas: CanvasSnapshot, contex
   }
 }
 
+/** The shape a successful plan created or changed, as it is in the snapshot after the plan. */
+export function affectedShape(plan: ActionPlan, after: CanvasSnapshot): Shape | undefined {
+  if (plan.type === 'create') return plan.shape;
+  if (plan.type !== 'ops') return undefined;
+  const path = plan.ops.find((op): op is MapSetOp & { path: string } => 'mapSet' in op && op.path !== undefined)?.path;
+  return path === undefined ? undefined : after.shapes.find((shape) => shapeKey(shape.id) === path);
+}
+
 /**
  * Applies a plan to a snapshot. The workflow uses it to keep its view of the canvas current
  * between the tool calls of one model step, without another read from Ably.

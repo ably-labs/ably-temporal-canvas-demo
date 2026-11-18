@@ -36,8 +36,15 @@ import {
 import { getAblyErrorDetails, TemporalAblyHttpClient } from '@ably/pubsub-server/temporal/workflow';
 import type { HttpObjectOperation } from '@ably/pubsub-server/liveobjects';
 import type { ModelMessage } from 'ai';
-import { type ActionPlan, applyPlan, type PlannedOp, planToolCall, shapeEntries } from '../shared/agent-actions.js';
-import { buildSystemPrompt, buildUserPrompt } from '../shared/agent-prompt.js';
+import {
+  type ActionPlan,
+  affectedShape,
+  applyPlan,
+  type PlannedOp,
+  planToolCall,
+  shapeEntries,
+} from '../shared/agent-actions.js';
+import { buildCanvasUpdate, buildSystemPrompt, buildUserPrompt, describeShapeForModel } from '../shared/agent-prompt.js';
 import { type CanvasSnapshot, parseCanvas } from '../shared/canvas.js';
 import { ACTION_MESSAGE_NAME, AGENT_CLIENT_ID, spaceChannelNameFor, TURN_MESSAGE_NAME } from '../shared/config.js';
 import { newerSerial, replyText, snapshotConversation, trimTurns } from '../shared/conversation.js';
@@ -176,6 +183,9 @@ async function runTurn(channelName: string, prompt: PromptInput, conversation: S
 
     let canvas = parseCanvas(await channel.object.get());
     const collaborators = await listCollaborators(channelName);
+    // The system prompt holds instructions only. The canvas goes into the conversation, where each
+    // snapshot has a place in time: before the agent's changes here, and after them further down.
+    const system = buildSystemPrompt(collaborators);
     const messages: ModelMessage[] = [
       ...historyMessages(earlier),
       { role: 'user', content: buildUserPrompt(prompt, canvas) },
@@ -186,7 +196,7 @@ async function runTurn(channelName: string, prompt: PromptInput, conversation: S
         channelName,
         turnId,
         step,
-        system: buildSystemPrompt(canvas, collaborators),
+        system,
         messages,
         allowTools: step < MAX_STEPS - 1,
       });
@@ -198,10 +208,14 @@ async function runTurn(channelName: string, prompt: PromptInput, conversation: S
       if (pending.length === 0) break;
 
       const toolResults: Extract<ModelMessage, { role: 'tool' }>['content'] = [];
+      let applied = 0;
       for (const call of pending) {
         const plan = planToolCall(call, canvas, { newShapeId });
         const outcome = await executePlan(channelName, plan);
-        if (outcome.ok) canvas = applyPlan(canvas, plan);
+        if (outcome.ok) {
+          canvas = applyPlan(canvas, plan);
+          applied += 1;
+        }
         const action: ActionEvent = {
           turnId,
           toolCallId: call.toolCallId,
@@ -216,16 +230,18 @@ async function runTurn(channelName: string, prompt: PromptInput, conversation: S
           type: 'tool-result',
           toolCallId: call.toolCallId,
           toolName: call.toolName,
-          // The model needs a new shape's id to change it later. People reading the feed do not.
           output: outcome.ok
-            ? { type: 'text', value: plan.type === 'create' ? `${outcome.summary}. Its id is "${plan.shape.id}".` : outcome.summary }
+            ? { type: 'text', value: toolResultText(outcome.summary, plan, canvas) }
             : { type: 'error-text', value: outcome.summary },
         });
       }
       messages.push({ role: 'tool', content: toolResults });
 
-      // Read the canvas again, so the next step sees what people changed in the meantime.
+      // Read the canvas again, so the next step also sees what people changed in the meantime. It
+      // follows the tool results, labelled as the state after the agent's own changes, so the model
+      // does not take those changes for the starting point and make them again.
       canvas = parseCanvas(await channel.object.get());
+      messages.push({ role: 'user', content: buildCanvasUpdate(canvas, applied) });
     }
 
     const completedSerial = await publishStatus<TurnEvent>(channelName, TURN_MESSAGE_NAME, { turnId, status: 'completed' });
@@ -287,6 +303,15 @@ async function executePlan(channelName: string, plan: ActionPlan): Promise<Outco
     if (!details) throw error;
     return { ok: false, summary: `Ably rejected the change (${details.code}): ${details.message}` };
   }
+}
+
+/**
+ * What the model is told about a change that worked: the summary people see, and the shape as it
+ * is after the change, with its id, so the model can see the result and refer to the shape later.
+ */
+function toolResultText(summary: string, plan: ActionPlan, after: CanvasSnapshot): string {
+  const shape = affectedShape(plan, after);
+  return shape ? `Done. ${summary}. The shape is now: ${JSON.stringify(describeShapeForModel(shape))}` : `Done. ${summary}.`;
 }
 
 function toObjectOperation(op: PlannedOp): HttpObjectOperation {

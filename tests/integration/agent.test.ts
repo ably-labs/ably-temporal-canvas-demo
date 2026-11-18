@@ -236,6 +236,21 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     expect(secondCall).toContain('No shape with id');
     expect(secondCall).toContain(RED);
 
+    // The model is told the canvas in the conversation, in order: before its changes with the
+    // request, and after them following the tool results. The system prompt never carries it,
+    // so the model cannot take its own edits for the starting point.
+    const messagesOf = (call: number) => calls()[call].prompt as { role: string; content: unknown }[];
+    const systemOf = (call: number) => JSON.stringify(messagesOf(call).filter((message) => message.role === 'system'));
+    expect(systemOf(0)).toBe(systemOf(1));
+    expect(systemOf(1)).not.toContain(seedShape.id);
+    const firstRequest = JSON.stringify(messagesOf(0).at(-1));
+    expect(firstRequest).toContain('before you make any change');
+    expect(firstRequest).toContain(seedShape.color);
+    const afterTools = JSON.stringify(messagesOf(1).at(-1));
+    expect(afterTools).toContain('already includes the 3 changes you just made');
+    expect(afterTools).toContain(RED);
+    expect(secondCall).toContain('The shape is now:');
+
     // The agent joined the space for the turn and left afterwards.
     expect(observed.agentSeenInSpace).toBe(true);
     expect(agentStillInSpace).toBe(false);
@@ -318,6 +333,25 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     expect(starts).toHaveLength(2);
     expect(starts[0].messageId).toBe(starts[1].messageId);
     expect(stepZero.some((event) => event.type === 'abort' && event.headers.attempt === 2)).toBe(true);
+  });
+
+  it.skipIf(!liveModel)('applies a relative change once, and does not redo it when it sees the result', async () => {
+    const model = gateway(process.env.AGENT_MODEL ?? DEFAULT_MODEL);
+    const { observed, canvas } = await runPrompt(model, 'Make it twice as big');
+
+    expect(observed.turns.at(-1)?.status).toBe('completed');
+    expect(canvas.shapes.find((shape) => shape.id === seedShape.id)).toMatchObject({ width: 320, height: 200 });
+    expect(observed.actions.filter((action) => action.ok)).toHaveLength(1);
+    expect(streamedText(observed)).not.toMatch(/error|mistake|apolog|already/i);
+  });
+
+  it.skipIf(!liveModel)('knows the shapes it just added are its own', async () => {
+    const model = gateway(process.env.AGENT_MODEL ?? DEFAULT_MODEL);
+    const { observed, canvas } = await runPrompt(model, 'Draw a simple dog next to it');
+
+    expect(observed.turns.at(-1)?.status).toBe('completed');
+    expect(canvas.shapes.length).toBeGreaterThan(3);
+    expect(streamedText(observed)).not.toMatch(/already (a dog|drawn|on the canvas|there)|there's already/i);
   });
 
   it.skipIf(!liveModel)('changes a shape with the real model', async () => {

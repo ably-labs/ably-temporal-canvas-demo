@@ -61,6 +61,20 @@ If a model step fails, Temporal retries the activity. Every message carries `req
 `activityId` and `attempt` headers, and the retry reuses the message id, so clients replace the
 failed attempt's partial text with the retry's.
 
+## What the model is told about the canvas
+
+The system prompt holds instructions only. The canvas state goes into the conversation, in order:
+
+1. With the request: the canvas as it is before the agent does anything.
+2. In each tool result: the shape as it is after that change.
+3. After the tool results: the canvas again, read fresh from LiveObjects so it includes other
+   people's edits, and labelled as already including the agent's own changes.
+
+The canvas must not go in the system prompt. A model reads the system prompt as how things stood
+before the conversation. When it showed the canvas after the agent's own tool calls, the agent took
+its edits for the starting point: it doubled a shape's size again, and reported a drawing it had
+just made as already there.
+
 ## Where the conversation lives
 
 The canvas's workflow is the store for its conversation, in place of a database. This follows AI

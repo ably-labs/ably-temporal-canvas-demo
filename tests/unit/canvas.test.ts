@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildSystemPrompt, buildUserPrompt } from '../../shared/agent-prompt';
+import { buildCanvasUpdate, buildSystemPrompt, buildUserPrompt } from '../../shared/agent-prompt';
 import { DEFAULT_BACKGROUND, nextZ, parseCanvas, readableTextColor } from '../../shared/canvas';
 import {
   canvasIdFromName,
@@ -117,20 +117,38 @@ describe('validatePrompt', () => {
 describe('agent prompts', () => {
   const canvas = parseCanvas({ shape_a1: { kind: 'ellipse', x: 1, y: 2, width: 30, height: 40, color: '#ef4444', z: 1 } });
   const user = { clientId: 'user-abc123', name: 'Tess' };
+  const ask = (target: Parameters<typeof buildUserPrompt>[0]['target']) =>
+    buildUserPrompt({ id: 'p', text: 'make it blue', user, target }, canvas);
 
-  it('gives the model the current shapes and who is present', () => {
-    const system = buildSystemPrompt(canvas, ['Tess', 'Omar']);
-    expect(system).toContain('"id":"a1"');
+  it('keeps the canvas out of the system prompt, which holds instructions only', () => {
+    const system = buildSystemPrompt(['Tess', 'Omar']);
+    expect(system).not.toContain('a1');
+    expect(system).not.toContain('#ef4444"');
+    expect(system).toContain('Never repeat or redo a change');
     expect(system).toContain('Tess, Omar');
-    expect(buildSystemPrompt(canvas, [])).not.toContain('People on the canvas');
+    expect(buildSystemPrompt([])).not.toContain('People on the canvas');
+  });
+
+  it('gives the request with the canvas as it is before any change', () => {
+    const request = ask({ type: 'canvas' });
+    expect(request).toContain('before you make any change');
+    expect(request).toContain('"id":"a1"');
+    expect(request).toContain('"width":30');
+    expect(request.indexOf('"id":"a1"')).toBeLessThan(request.indexOf('make it blue'));
   });
 
   it('says what the user pointed at', () => {
-    const ask = (target: Parameters<typeof buildUserPrompt>[0]['target']) =>
-      buildUserPrompt({ id: 'p', text: 'make it blue', user, target }, canvas);
     expect(ask({ type: 'shape', shapeId: 'a1' })).toContain('id "a1" (a #ef4444 ellipse)');
     expect(ask({ type: 'shape', shapeId: 'gone' })).toContain('since been deleted');
     expect(ask({ type: 'point', x: 40, y: 50 })).toContain('x=40, y=50');
     expect(ask({ type: 'canvas' })).toContain('whole canvas');
+  });
+
+  it('labels the canvas after tool calls as already including the agent\'s own changes', () => {
+    const update = buildCanvasUpdate(canvas, 3);
+    expect(update).toContain('already includes the 3 changes you just made');
+    expect(update).toContain('Do not repeat a change');
+    expect(update).toContain('"id":"a1"');
+    expect(buildCanvasUpdate(canvas, 1)).toContain('the 1 change you just made');
   });
 });
