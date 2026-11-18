@@ -13,12 +13,12 @@ const x = z.number().min(0).max(CANVAS_WIDTH).describe('Left edge, in canvas uni
 const y = z.number().min(0).max(CANVAS_HEIGHT).describe('Top edge, in canvas units.');
 const width = z.number().min(10).max(CANVAS_WIDTH);
 const height = z.number().min(10).max(CANVAS_HEIGHT);
-const text = z.string().max(200).describe('Text shown inside the shape.');
+const text = z.string().max(200).describe('The words of a text shape or a note. Required for a text shape.');
 const id = z.string().describe('The id of an existing shape.');
 
 export const canvasTools = {
   create_shape: tool({
-    description: 'Add a new shape to the canvas.',
+    description: 'Add a new shape to the canvas. Use kind "text" to write words on the canvas.',
     inputSchema: z.object({ kind, x, y, width, height, color, text: text.optional() }),
   }),
   update_shape: tool({

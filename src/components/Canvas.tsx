@@ -1,14 +1,15 @@
 import { type PointerEvent as ReactPointerEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { CANVAS_HEIGHT, CANVAS_WIDTH, clamp, nextZ, type Shape, type ShapeKind } from '../../shared/canvas';
+import { CANVAS_HEIGHT, CANVAS_WIDTH, clamp, hasEditableText, type Shape, textFontSize } from '../../shared/canvas';
 import type { PromptTarget } from '../../shared/protocol';
 import { type CanvasApi, DEFAULT_SHAPE_SIZE } from '../hooks/useCanvas';
 import type { Identity } from '../lib/identity';
+import { measureTextWidth } from '../lib/measure-text';
 import { type AiTarget, AiTooltip } from './AiTooltip';
 import { type Bounds, type Corner, cornerPoint, CORNERS, isCorner, resizeFromCorner } from '../lib/resize';
 import { CursorLayer, useLiveCursors } from './Cursors';
 import { ShapeView } from './ShapeView';
-import { StylePanel } from './StylePanel';
-import { isShapeTool, type Tool, Toolbar, toolForKey } from './Toolbar';
+import { TextEditor } from './TextEditor';
+import { type DrawnKind, isDrawTool, type Tool, Toolbar, toolForKey } from './Toolbar';
 
 interface Props {
   api: CanvasApi;
@@ -38,12 +39,13 @@ interface Resize {
 
 /** A shape being drawn with a shape tool: the pointer went down at `start` and is now at `end`. */
 interface Draft {
-  kind: ShapeKind;
+  kind: DrawnKind;
   start: { x: number; y: number };
   end: { x: number; y: number };
 }
 
 const DRAG_THRESHOLD = 3;
+const DOUBLE_PRESS_MS = 400;
 /** The size of a resize handle, in screen pixels. */
 const HANDLE_SIZE = 10;
 const HANDLE_CURSOR: Record<Corner, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize' };
@@ -78,9 +80,13 @@ export function Canvas({ api, identity, onAsk }: Props) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [resize, setResize] = useState<Resize | null>(null);
+  /** The text shape or note whose words are being edited in place. */
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [newShapeColor, setNewShapeColor] = useState(identity.color);
   const lastWrite = useRef(0);
+  /** The last press on a shape, to tell a double press from two single ones. */
+  const lastPress = useRef({ shapeId: '', at: 0 });
   const { cursors, setCursor } = useLiveCursors(identity);
 
   // The frame keeps the canvas's aspect ratio, so one scale maps canvas units to pixels.
@@ -103,6 +109,22 @@ export function Canvas({ api, identity, onAsk }: Props) {
   const findShape = (id: string | null | undefined) => (id ? canvas.shapes.find((shape) => shape.id === id) : undefined);
   const selectedShape = findShape(selectedId);
   const aiShape = aiTarget?.type === 'shape' ? findShape(aiTarget.shapeId) : undefined;
+  const editingShape = findShape(editingId);
+
+  /** Ends in-place editing. Text with no words is removed, since nobody could see or select it. */
+  const finishEditing = () => {
+    if (editingShape?.kind === 'text' && !editingShape.text.trim()) {
+      removeShape(editingShape.id);
+      if (selectedId === editingShape.id) setSelectedId(null);
+    }
+    setEditingId(null);
+  };
+
+  const editText = (shape: Shape, text: string) => {
+    // A text shape is as wide as its words, so its selection box and handles fit it.
+    if (shape.kind === 'text') updateShape(shape.id, { text, width: measureTextWidth(text, textFontSize(shape.height)) });
+    else updateShape(shape.id, { text });
+  };
 
   const chooseTool = useCallback(
     (next: Tool) => {
@@ -110,6 +132,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
       setDraft(null);
       setDrag(null);
       setResize(null);
+      setEditingId(null);
       // Switching to the AI tool with a shape selected asks about that shape straight away.
       setAiTarget(next === 'ai' && selectedId ? { type: 'shape', shapeId: selectedId } : null);
       if (next !== 'select') setSelectedId(null);
@@ -175,8 +198,25 @@ export function Canvas({ api, identity, onAsk }: Props) {
       setAiTarget(shape ? { type: 'shape', shapeId: shape.id } : { type: 'point', x: Math.round(point.x), y: Math.round(point.y) });
       return;
     }
+    if (tool === 'text') {
+      // Text is placed with a click, and edited at once. The click must not take focus from the editor.
+      event.preventDefault();
+      const size = DEFAULT_SHAPE_SIZE.text;
+      const id = addShape({
+        kind: 'text',
+        ...size,
+        x: Math.round(clamp(point.x, 0, CANVAS_WIDTH - size.width)),
+        y: Math.round(clamp(point.y - size.height / 2, 0, CANVAS_HEIGHT - size.height)),
+        color: newShapeColor,
+        text: '',
+      });
+      setTool('select');
+      setSelectedId(id);
+      setEditingId(id);
+      return;
+    }
     capturePointer(event);
-    if (isShapeTool(tool)) {
+    if (isDrawTool(tool)) {
       setDraft({ kind: tool, start: point, end: point });
       return;
     }
@@ -187,7 +227,18 @@ export function Canvas({ api, identity, onAsk }: Props) {
       return;
     }
     if (shape) {
+      // Pressing a text shape or a note twice edits its words. Pointer events are used rather than
+      // `dblclick`, so it also works for touch and pen.
+      const now = performance.now();
+      const doublePress = lastPress.current.shapeId === shape.id && now - lastPress.current.at < DOUBLE_PRESS_MS;
+      lastPress.current = { shapeId: shape.id, at: now };
       setSelectedId(shape.id);
+      if (doublePress && hasEditableText(shape.kind)) {
+        // Without this, the press moves focus away from the editor as soon as it opens.
+        event.preventDefault();
+        setEditingId(shape.id);
+        return;
+      }
       setDrag({ shapeId: shape.id, offsetX: point.x - shape.x, offsetY: point.y - shape.y, x: shape.x, y: shape.y, moved: false });
     } else {
       setSelectedId(null);
@@ -200,8 +251,9 @@ export function Canvas({ api, identity, onAsk }: Props) {
     if (tool === 'ai') setHoveredId(shapeIdAt(event));
     if (draft) return setDraft({ ...draft, end: point });
     if (resize) {
-      // Shift keeps the shape's proportions.
-      const bounds = resizeFromCorner(resize.start, resize.corner, point, event.shiftKey);
+      // Shift keeps the shape's proportions. Text always keeps them: its height is its font size.
+      const keepAspect = event.shiftKey || findShape(resize.shapeId)?.kind === 'text';
+      const bounds = resizeFromCorner(resize.start, resize.corner, point, keepAspect);
       setResize({ ...resize, bounds });
       if (performance.now() - lastWrite.current > WRITE_INTERVAL_MS) {
         lastWrite.current = performance.now();
@@ -235,11 +287,24 @@ export function Canvas({ api, identity, onAsk }: Props) {
       x: Math.round(clamp(origin.x, 0, CANVAS_WIDTH - size.width)),
       y: Math.round(clamp(origin.y, 0, CANVAS_HEIGHT - size.height)),
       color: newShapeColor,
-      text: finished.kind === 'note' ? 'Note' : '',
+      text: '',
     });
     // Like tldraw and Excalidraw: after one shape, return to the select tool with it selected.
     setTool('select');
     setSelectedId(id);
+    // A new note is ready to type into.
+    if (finished.kind === 'note') setEditingId(id);
+  };
+
+  const setColor = (color: string) => {
+    setNewShapeColor(color);
+    if (tool === 'select' && selectedShape) updateShape(selectedShape.id, { color });
+  };
+
+  const deleteSelected = () => {
+    if (selectedShape) removeShape(selectedShape.id);
+    setSelectedId(null);
+    setEditingId(null);
   };
 
   const onPointerUp = () => {
@@ -272,22 +337,30 @@ export function Canvas({ api, identity, onAsk }: Props) {
 
   const canvasCursor =
     tool === 'ai' ? AI_CURSOR
-    : isShapeTool(tool) ? 'crosshair'
+    : tool === 'text' ? 'text'
+    : isDrawTool(tool) ? 'crosshair'
     : resize ? HANDLE_CURSOR[resize.corner]
     : drag?.moved ? 'grabbing'
     : 'default';
   // Handles keep their on-screen size whatever the canvas is scaled to.
   const handleSize = HANDLE_SIZE / Math.max(scale, 0.01);
-  const handleShape = tool === 'select' && selectedShape && !drag?.moved ? positioned(selectedShape) : undefined;
+  const handleShape =
+    tool === 'select' && selectedShape && !drag?.moved && editingId !== selectedShape.id ? positioned(selectedShape) : undefined;
   const draftShape: Shape | null =
     draft && draftBounds(draft).width >= 2 && draftBounds(draft).height >= 2
       ? { id: 'draft', kind: draft.kind, ...draftBounds(draft), color: newShapeColor, text: '', z: 0 }
       : null;
-  const showStylePanel = !drag?.moved && !resize && !draft && ((tool === 'select' && selectedShape) || isShapeTool(tool));
 
   return (
     <div className="flex h-full w-full flex-col items-center gap-3">
-      <Toolbar tool={tool} onChange={chooseTool} />
+      <Toolbar
+        tool={tool}
+        onChange={chooseTool}
+        color={tool === 'select' && selectedShape ? selectedShape.color : newShapeColor}
+        onColor={setColor}
+        canDelete={tool === 'select' && Boolean(selectedShape)}
+        onDelete={deleteSelected}
+      />
 
       <div className="flex min-h-0 w-full flex-1 items-center justify-center">
         <div
@@ -317,6 +390,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
                 selected={tool === 'select' && selectedId === stored.id}
                 aiHighlight={tool === 'ai' && (hoveredId === stored.id || (aiTarget?.type === 'shape' && aiTarget.shapeId === stored.id))}
                 cursor={tool === 'select' ? 'grab' : undefined}
+                editing={editingId === stored.id}
               />
             ))}
             {handleShape && (
@@ -377,7 +451,7 @@ export function Canvas({ api, identity, onAsk }: Props) {
               <p>
                 The canvas is empty.
                 <br />
-                Pick a shape in the toolbar and click or drag here, or choose Ask AI and click anywhere.
+                Pick a shape or the text tool in the toolbar and click here, or choose Ask AI and click anywhere.
               </p>
             </div>
           )}
@@ -388,23 +462,12 @@ export function Canvas({ api, identity, onAsk }: Props) {
             </p>
           )}
 
-          {showStylePanel && (
-            <StylePanel
-              shape={tool === 'select' ? selectedShape : undefined}
-              color={tool === 'select' && selectedShape ? selectedShape.color : newShapeColor}
-              onColor={(color) => {
-                setNewShapeColor(color);
-                if (tool === 'select' && selectedShape) updateShape(selectedShape.id, { color });
-              }}
-              onText={(text) => selectedShape && updateShape(selectedShape.id, { text })}
-              onBringToFront={() =>
-                selectedShape &&
-                updateShape(selectedShape.id, { z: nextZ(canvas.shapes.filter((shape) => shape.id !== selectedShape.id)) })
-              }
-              onDelete={() => {
-                if (selectedShape) removeShape(selectedShape.id);
-                setSelectedId(null);
-              }}
+          {editingShape && hasEditableText(editingShape.kind) && (
+            <TextEditor
+              shape={positioned(editingShape)}
+              scale={scale}
+              onChange={(text) => editText(editingShape, text)}
+              onDone={finishEditing}
             />
           )}
 

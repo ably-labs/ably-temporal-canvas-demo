@@ -71,6 +71,7 @@ const asRecord = (value: unknown): Record<string, unknown> =>
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 const MIN_SIZE = 10;
+const KIND_ERROR = 'kind must be rectangle, ellipse, triangle, note or text.';
 const MAX_TEXT = 200;
 
 function findShape(canvas: CanvasSnapshot, id: unknown): Shape | undefined {
@@ -98,8 +99,11 @@ export function shapeEntries(shape: Shape): Record<string, { data: ObjectValue }
 }
 
 function planCreate(input: Record<string, unknown>, canvas: CanvasSnapshot, context: PlanContext): ActionPlan {
-  if (!isShapeKind(input.kind)) return { type: 'error', message: 'kind must be rectangle, ellipse, triangle or note.' };
+  if (!isShapeKind(input.kind)) return { type: 'error', message: KIND_ERROR };
   if (!isHexColor(input.color)) return { type: 'error', message: 'color must be a hex colour such as #3b82f6.' };
+  if (input.kind === 'text' && (typeof input.text !== 'string' || !input.text.trim())) {
+    return { type: 'error', message: 'A text shape needs its text.' };
+  }
   const width = clamp(isFiniteNumber(input.width) ? input.width : 140, MIN_SIZE, CANVAS_WIDTH);
   const height = clamp(isFiniteNumber(input.height) ? input.height : 100, MIN_SIZE, CANVAS_HEIGHT);
   const id = context.newShapeId();
@@ -140,7 +144,7 @@ function planUpdate(input: Record<string, unknown>, canvas: CanvasSnapshot): Act
     set('color', input.color.toLowerCase(), `colour to ${input.color.toLowerCase()}`);
   }
   if (input.kind !== undefined) {
-    if (!isShapeKind(input.kind)) return { type: 'error', message: 'kind must be rectangle, ellipse, triangle or note.' };
+    if (!isShapeKind(input.kind)) return { type: 'error', message: KIND_ERROR };
     set('kind', input.kind, `kind to ${input.kind}`);
   }
   if (input.text !== undefined) {

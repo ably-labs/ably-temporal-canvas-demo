@@ -1,4 +1,5 @@
-import { readableTextColor, type Shape } from '../../shared/canvas';
+import { readableTextColor, type Shape, textFontSize } from '../../shared/canvas';
+import { TEXT_FONT_FAMILY, TEXT_FONT_WEIGHT } from '../lib/measure-text';
 
 interface Props {
   shape: Shape;
@@ -7,10 +8,12 @@ interface Props {
   /** Hovered or targeted with the AI tool. */
   aiHighlight: boolean;
   cursor?: string;
+  /** The shape's words are being edited in place, so the editor shows them instead. */
+  editing?: boolean;
 }
 
 /** Draws one shape. The canvas handles pointer events, and finds the shape by `data-shape-id`. */
-export function ShapeView({ shape, selected, aiHighlight, cursor }: Props) {
+export function ShapeView({ shape, selected, aiHighlight, cursor, editing = false }: Props) {
   const { x, y, width, height, color } = shape;
   const common = {
     fill: color,
@@ -22,6 +25,39 @@ export function ShapeView({ shape, selected, aiHighlight, cursor }: Props) {
 
   let outline;
   switch (shape.kind) {
+    case 'text': {
+      // Words with no background. The transparent box is what the pointer hits.
+      const fontSize = textFontSize(height);
+      outline = (
+        <>
+          <rect
+            x={x}
+            y={y}
+            width={width}
+            height={height}
+            fill="transparent"
+            stroke={aiHighlight ? '#a855f7' : 'none'}
+            strokeWidth={2}
+            strokeDasharray="7 5"
+          />
+          {!editing && (
+            <text
+              x={x + fontSize * 0.25}
+              y={y + height / 2}
+              dominantBaseline="central"
+              fontSize={fontSize}
+              fontWeight={TEXT_FONT_WEIGHT}
+              fontFamily={TEXT_FONT_FAMILY}
+              fill={color}
+              style={{ transition: 'fill 250ms ease', whiteSpace: 'pre' }}
+            >
+              {shape.text}
+            </text>
+          )}
+        </>
+      );
+      break;
+    }
     case 'ellipse':
       outline = <ellipse cx={x + width / 2} cy={y + height / 2} rx={width / 2} ry={height / 2} {...common} />;
       break;
@@ -58,7 +94,7 @@ export function ShapeView({ shape, selected, aiHighlight, cursor }: Props) {
       style={{ cursor }}
     >
       {outline}
-      {shape.text && (
+      {shape.text && shape.kind !== 'text' && !editing && (
         <foreignObject x={x} y={y} width={width} height={height} pointerEvents="none">
           <div
             className="flex h-full w-full items-center justify-center overflow-hidden p-2 text-center text-[15px] font-medium leading-tight break-words"

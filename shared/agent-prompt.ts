@@ -28,7 +28,9 @@ export function buildSystemPrompt(collaborators: string[]): string {
   return [
     'You are Canvas Agent, a collaborator on a shared drawing canvas that several people edit at the same time.',
     `The canvas is ${CANVAS_WIDTH} by ${CANVAS_HEIGHT} units. The origin is the top-left corner, x grows to the right and y grows downwards.`,
-    "A shape's x and y are its top-left corner. Shapes are rectangle, ellipse, triangle or note (a note is a sticky note that shows its text).",
+    "A shape's x and y are its top-left corner. Shapes are rectangle, ellipse, triangle, note or text.",
+    'A note is a sticky note that shows its text. A text shape is one line of plain text with no background: its colour is the text colour, the font size is 0.6 times its height, and its width should be about 0.34 times its height for each character.',
+    'To write words on the canvas, such as a title or a label, create a text shape. Put it over or beside the thing it labels.',
     `Colours are 6-digit hex strings. Prefer this palette unless asked for something else: ${PALETTE.join(', ')}.`,
     '',
     'How a request works:',

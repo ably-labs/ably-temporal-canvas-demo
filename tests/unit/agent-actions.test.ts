@@ -66,6 +66,17 @@ describe('planToolCall', () => {
     });
   });
 
+  it('creates text, which needs its words', () => {
+    const input = { kind: 'text', x: 100, y: 40, width: 300, height: 60, color: '#0f172a' };
+    expect(plan('create_shape', { ...input, text: 'Team Plan' })).toMatchObject({
+      type: 'create',
+      shape: { kind: 'text', text: 'Team Plan', height: 60 },
+      summary: 'Created text "Team Plan"',
+    });
+    expect(plan('create_shape', input).type).toBe('error');
+    expect(plan('create_shape', { ...input, text: '   ' }).type).toBe('error');
+  });
+
   it('rejects a shape of an unknown kind', () => {
     expect(plan('create_shape', { kind: 'star', x: 0, y: 0, width: 50, height: 50, color: '#22c55e' }).type).toBe('error');
   });

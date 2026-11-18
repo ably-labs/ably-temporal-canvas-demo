@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { buildCanvasUpdate, buildSystemPrompt, buildUserPrompt } from '../../shared/agent-prompt';
-import { DEFAULT_BACKGROUND, nextZ, parseCanvas, readableTextColor } from '../../shared/canvas';
+import {
+  DEFAULT_BACKGROUND,
+  estimateTextWidth,
+  hasEditableText,
+  nextZ,
+  parseCanvas,
+  readableTextColor,
+  SHAPE_KINDS,
+  textFontSize,
+} from '../../shared/canvas';
 import {
   canvasIdFromName,
   channelNameFor,
@@ -44,6 +53,30 @@ describe('canvas helpers', () => {
   it('picks a text colour that reads on the fill', () => {
     expect(readableTextColor('#0f172a')).toBe('#ffffff');
     expect(readableTextColor('#eab308')).toBe('#0f172a');
+  });
+});
+
+describe('text shapes', () => {
+  it('reads a text shape from the channel object like any other kind', () => {
+    const [shape] = parseCanvas({ shape_t1: { kind: 'text', x: 1, y: 2, width: 200, height: 50, color: '#0f172a', text: 'Hi' } }).shapes;
+    expect(shape).toMatchObject({ kind: 'text', text: 'Hi', height: 50 });
+  });
+
+  it('sizes the font from the height, within limits', () => {
+    expect(textFontSize(50)).toBe(30);
+    expect(textFontSize(100)).toBe(60);
+    expect(textFontSize(2)).toBe(8);
+    expect(textFontSize(5000)).toBe(400);
+  });
+
+  it('estimates a wider box for longer text and bigger fonts', () => {
+    expect(estimateTextWidth('Team Plan', 30)).toBeGreaterThan(estimateTextWidth('Team', 30));
+    expect(estimateTextWidth('Team', 60)).toBeGreaterThan(estimateTextWidth('Team', 30));
+    expect(estimateTextWidth('', 30)).toBeGreaterThan(0);
+  });
+
+  it('lets people edit the words of text and notes only', () => {
+    expect(SHAPE_KINDS.filter(hasEditableText)).toEqual(['note', 'text']);
   });
 });
 

@@ -82,4 +82,5 @@ export const DEFAULT_SHAPE_SIZE: Record<ShapeKind, { width: number; height: numb
   ellipse: { width: 130, height: 130 },
   triangle: { width: 140, height: 120 },
   note: { width: 170, height: 130 },
+  text: { width: 220, height: 48 },
 };

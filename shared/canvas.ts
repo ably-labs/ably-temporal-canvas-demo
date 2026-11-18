@@ -17,7 +17,7 @@ export const CANVAS_HEIGHT = 800;
 export const DEFAULT_BACKGROUND = '#f8fafc';
 export const SHAPE_KEY_PREFIX = 'shape_';
 
-export const SHAPE_KINDS = ['rectangle', 'ellipse', 'triangle', 'note'] as const;
+export const SHAPE_KINDS = ['rectangle', 'ellipse', 'triangle', 'note', 'text'] as const;
 export type ShapeKind = (typeof SHAPE_KINDS)[number];
 
 export interface Shape {
@@ -129,6 +129,24 @@ export function readableTextColor(hex: string): '#0f172a' | '#ffffff' {
   const b = parseInt(hex.slice(5, 7), 16);
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return luminance > 0.6 ? '#0f172a' : '#ffffff';
+}
+
+/**
+ * A text shape is one line of text with no background. Its colour is the text colour, and its
+ * height sets the font size, so resizing the shape scales the text.
+ */
+export function textFontSize(height: number): number {
+  return clamp(Math.round(height * 0.6), 8, 400);
+}
+
+/** Roughly how wide a line of text is at a font size. Used where the text cannot be measured. */
+export function estimateTextWidth(text: string, fontSize: number): number {
+  return Math.round(Math.max(1, text.length) * fontSize * 0.56 + fontSize * 0.5);
+}
+
+/** The kinds whose text a person edits in place, by double-clicking. */
+export function hasEditableText(kind: ShapeKind): boolean {
+  return kind === 'text' || kind === 'note';
 }
 
 export function describeShape(shape: Shape): string {
