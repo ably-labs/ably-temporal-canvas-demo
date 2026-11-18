@@ -55,3 +55,16 @@ export const canvasTools = {
     inputSchema: z.object({ color }),
   }),
 };
+
+/** The name of the tool an agent keeps its notes with. The workflow handles it: it changes no shape. */
+export const REMEMBER_TOOL = 'remember';
+
+/** The tools of an agent on the canvas: the canvas tools, and its notes. */
+export const agentTools = {
+  ...canvasTools,
+  [REMEMBER_TOOL]: tool({
+    description:
+      'Save notes to yourself. They are given back to you every time you look at the canvas again, and they replace your earlier notes, so write everything you still need. Use them for what the canvas does not show: which things are yours, what you have done, what you are waiting for, what you plan to do next.',
+    inputSchema: z.object({ notes: z.string().max(800).describe('Your notes, in a few short sentences.') }),
+  }),
+};

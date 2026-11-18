@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSpace } from '@ably/spaces/react';
 import type { AgentActor } from '../../shared/canvas';
 import { CANVAS_AGENT_NAME } from '../../shared/config';
@@ -6,16 +6,13 @@ import type { PromptInput, PromptTarget, StoredConversation } from '../../shared
 import { useAgentFeed } from '../hooks/useAgentFeed';
 import { useCanvas } from '../hooks/useCanvas';
 import { newAgentId, suggestAgentColor } from '../lib/agents';
-import { addAgent, removeAgent, reportCanvasChange, sendPrompt, setModel } from '../lib/api';
+import { addAgent, removeAgent, sendPrompt, setModel } from '../lib/api';
 import type { Identity } from '../lib/identity';
 import { AgentChat } from './AgentChat';
 import { AgentPanel } from './AgentPanel';
 import { AvatarStack, RobotIcon, SparkleIcon } from './AvatarStack';
 import { Canvas } from './Canvas';
 import { ModelPicker } from './ModelPicker';
-
-/** How long after a person's last edit the canvas's agents are told about it. */
-const EDIT_REPORT_DELAY_MS = 1200;
 
 interface Props {
   canvasId: string;
@@ -30,20 +27,7 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
   // The feed subscribes to the channel before `useCanvas` attaches it, so the rewind is not missed.
   const canvasFeed = useAgentFeed(channelName, stored);
 
-  // Agents act on changes to the canvas, but a workflow cannot watch LiveObjects. So this browser
-  // tells them about this person's edits: once, a moment after the last one, so that dragging a
-  // shape or typing a label is one change, and only when there is an agent to tell.
-  const agentCount = useRef(0);
-  const reportTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const onEdit = useCallback(() => {
-    if (agentCount.current === 0) return;
-    clearTimeout(reportTimer.current);
-    reportTimer.current = setTimeout(() => void reportCanvasChange(canvasId, identity.name), EDIT_REPORT_DELAY_MS);
-  }, [canvasId, identity.name]);
-  useEffect(() => () => clearTimeout(reportTimer.current), []);
-
-  const canvas = useCanvas(onEdit);
-  agentCount.current = canvas.agents.length;
+  const canvas = useCanvas();
   const { space } = useSpace();
   const [notice, setNotice] = useState<string | null>(
     loadError ? `Earlier agent activity could not be loaded: ${loadError}` : null,
@@ -97,6 +81,7 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
         status: 'thinking',
         statusText: 'Getting started',
         goal: '',
+        notes: '',
       };
       // The job is about where the agent stands, and becomes the first message of its chat.
       const job: PromptInput = { id: crypto.randomUUID(), text: jobText, target: { type: 'point', x: agent.x, y: agent.y }, user };
@@ -247,6 +232,13 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
                     <span className="font-semibold">Keeping watch: </span>
                     {activeAgent.goal}
                   </span>
+                </p>
+              )}
+              {activeAgent.notes && (
+                // What the agent has noted about its own state, in its own words.
+                <p className="border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600" data-testid="agent-notes">
+                  <span className="font-semibold text-slate-700">Its notes: </span>
+                  {activeAgent.notes}
                 </p>
               )}
               <AgentChat

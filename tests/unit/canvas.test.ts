@@ -159,14 +159,15 @@ describe('agents on the canvas', () => {
       statusText: 'Drawing a circle',
       goal: 'Circles stay red.',
       model: 'anthropic/claude-haiku-5.5',
+      notes: 'Two circles so far.',
     },
     agent_a1: { name: 'Pixel', x: 9000, y: -5, color: 'nope', status: 'dancing' },
   };
 
   it('reads agents from the channel object, beside the shapes, in a stable order', () => {
     expect(parseAgents(root)).toEqual([
-      { id: 'a1', name: 'Pixel', x: 1200, y: 0, color: '#8b5cf6', status: 'idle', statusText: '', goal: '', model: '' },
-      { id: 'b2', name: 'Dot', x: 300, y: 200, color: '#ef4444', status: 'working', statusText: 'Drawing a circle', goal: 'Circles stay red.', model: 'anthropic/claude-haiku-5.5' },
+      { id: 'a1', name: 'Pixel', x: 1200, y: 0, color: '#8b5cf6', status: 'idle', statusText: '', goal: '', model: '', notes: '' },
+      { id: 'b2', name: 'Dot', x: 300, y: 200, color: '#ef4444', status: 'working', statusText: 'Drawing a circle', goal: 'Circles stay red.', model: 'anthropic/claude-haiku-5.5', notes: 'Two circles so far.' },
     ]);
     expect(parseAgents(undefined)).toEqual([]);
   });

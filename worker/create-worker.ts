@@ -4,12 +4,13 @@
  */
 import { fileURLToPath } from 'node:url';
 import { type NativeConnection, Worker } from '@temporalio/worker';
-import { createHttpClient, createRealtimeChannelPool } from '@ably/pubsub-server';
+import { createHttpClient, createRealtimeChannelPool, createRealtimeClient } from '@ably/pubsub-server';
 import { LiveObjects } from '@ably/pubsub-server/liveobjects';
 import { AblyHttpPlugin } from '@ably/pubsub-server/temporal';
 import type { LanguageModel } from 'ai';
 import { TASK_QUEUE } from '../shared/config.js';
 import { createActivities, type ObjectIdGenerator } from './activities.js';
+import { createCanvasWatcher } from './canvas-watcher.js';
 
 export interface CanvasWorkerOptions {
   connection: NativeConnection;
@@ -43,7 +44,15 @@ export async function createCanvasWorker(options: CanvasWorkerOptions): Promise<
       httpClient.channels.get(channelName).object.generateObjectId({ mapCreate: { semantics: 'lww', entries } }),
   };
 
-  const closeAbly = () => pool.close();
+  // One more connection, for subscribing: agents watch their canvas's LiveObjects state through it.
+  // The pool only publishes.
+  const watchClient = createRealtimeClient({ key: ablyApiKey, plugins: { LiveObjects } });
+  const watcher = createCanvasWatcher(watchClient);
+
+  const closeAbly = async () => {
+    watchClient.close();
+    await pool.close();
+  };
 
   let worker: Worker;
   try {
@@ -56,6 +65,7 @@ export async function createCanvasWorker(options: CanvasWorkerOptions): Promise<
         pool,
         objectIds,
         resolveModel: typeof model === 'function' ? model : () => model,
+        watcher,
       }),
       // Lets workflow code call Ably: canvas reads and writes, status messages, presence checks.
       plugins: [new AblyHttpPlugin({ clientOptions: { key: ablyApiKey, plugins: { LiveObjects } } })],

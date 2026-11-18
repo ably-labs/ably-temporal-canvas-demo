@@ -64,10 +64,9 @@ export function describeChanges(before: CanvasSnapshot, after: CanvasSnapshot): 
 }
 
 /** A short line for the chat about a change an agent has decided to act on. */
-export function summariseChanges(described: string[], by: string[]): string {
+export function summariseChanges(described: string[]): string {
   // Shape ids are for the model. People reading the chat do not need them.
   const changes = described.map((change) => change.replace(/ \(id "[^"]*"\)/g, ''));
-  const who = by.length === 0 ? '' : ` by ${by.join(' and ')}`;
-  if (changes.length === 1) return `Noticed a change${who}: ${changes[0]}`;
-  return `Noticed ${changes.length} changes${who}. ${changes.slice(0, 3).join(' ')}${changes.length > 3 ? ' …' : ''}`;
+  if (changes.length === 1) return `Noticed a change: ${changes[0]}`;
+  return `Noticed ${changes.length} changes. ${changes.slice(0, 3).join(' ')}${changes.length > 3 ? ' …' : ''}`;
 }

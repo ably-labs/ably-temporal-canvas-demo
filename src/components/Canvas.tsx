@@ -619,7 +619,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
                 <AgentSprite
                   ghost
                   active
-                  agent={{ id: 'new', name: newAgentName, ...newAgentAt, color: '#8b5cf6', status: 'idle', statusText: '', goal: '', model: '' }}
+                  agent={{ id: 'new', name: newAgentName, ...newAgentAt, color: '#8b5cf6', status: 'idle', statusText: '', goal: '', model: '', notes: '' }}
                 />
               </g>
             )}

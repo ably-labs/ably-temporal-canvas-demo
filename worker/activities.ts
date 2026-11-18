@@ -4,13 +4,14 @@
  * The activities are a factory over their dependencies, which is Temporal's pattern for sharing
  * clients between activities. A test passes a fake pool or a mock model.
  */
-import { Context } from '@temporalio/activity';
+import { Context, getClient, sleep } from '@temporalio/activity';
 import { type LanguageModel, type ModelMessage, streamText, toUIMessageStream, type UIMessage } from 'ai';
 import { vercelAdaptor } from '@ably/ai-transport/vercel';
 import type { RealtimeChannelPool } from '@ably/pubsub-server';
 import type { ObjectValue } from '../shared/agent-actions.js';
 import type { PromptInput, StreamHeaders } from '../shared/protocol.js';
-import { canvasTools } from './tools.js';
+import type { CanvasWatcher } from './canvas-watcher.js';
+import { agentTools, canvasTools } from './tools.js';
 
 export interface ObjectIdGenerator {
   /** Computes the id of a map that a `mapCreateWithObjectId` operation will create. */
@@ -29,7 +30,17 @@ export interface ActivityDeps {
    * back to the worker's default. A test returns a mock whatever is asked for.
    */
   resolveModel(modelId?: string): LanguageModel;
+  /** Subscribes to a canvas's LiveObjects state, for the agents on it. */
+  watcher: CanvasWatcher;
+  /**
+   * Signals a workflow. Defaults to the worker's own Temporal client, which an activity can reach.
+   * A test can pass its own.
+   */
+  signalWorkflow?(workflowId: string, signal: string): Promise<void>;
 }
+
+/** How long a burst of edits has to pause before the agent is told the canvas has changed. */
+const WATCH_DEBOUNCE_MS = 400;
 
 export interface StreamStepInput {
   channelName: string;
@@ -41,6 +52,8 @@ export interface StreamStepInput {
   allowTools: boolean;
   /** The model chosen for this agent. Unset, the worker's default is used. */
   modelId?: string;
+  /** Whether the agent keeps notes, and so has the tool to write them. Agents on the canvas do. */
+  keepsNotes?: boolean;
 }
 
 export interface StepToolCall {
@@ -66,7 +79,8 @@ export function stepMessageId(turnId: string, step: number): string {
 
 export type CanvasActivities = ReturnType<typeof createActivities>;
 
-export function createActivities({ pool, objectIds, resolveModel }: ActivityDeps) {
+export function createActivities({ pool, objectIds, resolveModel, watcher, signalWorkflow }: ActivityDeps) {
+
   return {
     /** Starts a turn: the user's prompt goes on the agent's chat channel, so everyone sees who asked for what. */
     async beginTurn({ channelName, prompt }: { channelName: string; prompt: PromptInput }): Promise<{ serial?: string }> {
@@ -116,7 +130,7 @@ export function createActivities({ pool, objectIds, resolveModel }: ActivityDeps
           model: resolveModel(input.modelId),
           system: input.system,
           messages: input.messages,
-          tools: canvasTools,
+          tools: input.keepsNotes ? agentTools : canvasTools,
           toolChoice: input.allowTools ? 'auto' : 'none',
           abortSignal: signal,
         });
@@ -171,6 +185,45 @@ export function createActivities({ pool, objectIds, resolveModel }: ActivityDeps
         throw error;
       } finally {
         clearInterval(heartbeat);
+      }
+    },
+
+    /**
+     * Watches the canvas for the agent whose workflow started this activity, and signals that
+     * workflow each time the shapes or the background change. It runs for as long as the agent is
+     * on the canvas: the workflow starts it again each time it returns, and cancels it when the
+     * agent is removed. Temporal restarts it on another worker if this one stops heartbeating.
+     *
+     * It tells the agent only that something changed. The agent reads the canvas and works out
+     * what, so a change made while no watch was in place is not lost: each watch starts by telling
+     * the agent to look.
+     */
+    async watchCanvas({ canvasChannelName, forMs }: { canvasChannelName: string; forMs: number }): Promise<void> {
+      const context = Context.current();
+      const workflowId = context.info.workflowExecution?.workflowId;
+      if (!workflowId) throw new Error('watchCanvas has to be started by a workflow');
+      // The worker's Temporal client is only within reach while the activity's own code runs, and
+      // the agent is told from a timer, later. So it is taken now.
+      const temporal = signalWorkflow ? undefined : getClient();
+      const signal = signalWorkflow ?? (async (id: string, name: string) => void (await temporal!.workflow.getHandle(id).signal(name)));
+      const tellAgent = () =>
+        signal(workflowId, 'canvasChanged').catch((error) => console.warn('[activities] could not tell the agent about a change', error));
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stop = await watcher.watch(canvasChannelName, () => {
+        // A drag or a line of typing is many small changes. Tell the agent once, when they pause.
+        clearTimeout(timer);
+        timer = setTimeout(tellAgent, WATCH_DEBOUNCE_MS);
+      });
+      const heartbeat = setInterval(() => context.heartbeat(), 5000);
+      try {
+        await tellAgent();
+        // Rejects when the workflow cancels the activity.
+        await sleep(forMs);
+      } finally {
+        clearInterval(heartbeat);
+        clearTimeout(timer);
+        stop();
       }
     },
 

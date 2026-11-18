@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildCanvasUpdate,
   buildGoalPrompt,
   buildReactionDecisionPrompt,
   buildSurveyPrompt,
@@ -72,20 +73,15 @@ describe('describeChanges', () => {
 });
 
 describe('summariseChanges', () => {
-  it('says what the agent noticed, and whose change it was', () => {
-    expect(summariseChanges(['A thing was added.'], ['Tess'])).toBe('Noticed a change by Tess: A thing was added.');
-    expect(summariseChanges(['One.', 'Two.', 'Three.', 'Four.'], ['Tess', 'Pixel'])).toBe(
-      'Noticed 4 changes by Tess and Pixel. One. Two. Three. …',
-    );
-    expect(summariseChanges(['One.'], [])).toBe('Noticed a change: One.');
+  it('says what the agent noticed', () => {
+    expect(summariseChanges(['A thing was added.'])).toBe('Noticed a change: A thing was added.');
+    expect(summariseChanges(['One.', 'Two.', 'Three.', 'Four.'])).toBe('Noticed 4 changes. One. Two. Three. …');
   });
 
   it('leaves shape ids out of what people read', () => {
     const changes = describeChanges(canvas(), canvas(shape()));
     expect(changes[0]).toContain('(id "a1")');
-    expect(summariseChanges(changes, ['Tess'])).toBe(
-      'Noticed a change by Tess: A #3b82f6 triangle was added at x=100, y=100, 140 wide and 120 high.',
-    );
+    expect(summariseChanges(changes)).toBe('Noticed a change: A #3b82f6 triangle was added at x=100, y=100, 140 wide and 120 high.');
   });
 });
 
@@ -226,5 +222,46 @@ describe('looking before acting', () => {
 
   it('tells every agent on the canvas to look before it acts', () => {
     expect(buildSystemPrompt([], { name: 'Pixel', embodied: true })).toContain('Look before you act');
+  });
+});
+
+describe('an agent\'s notes to itself', () => {
+  const state = parseCanvas({ shape_a1: { kind: 'text', x: 1, y: 2, width: 30, height: 40, color: '#ef4444', text: 'X', z: 1 } });
+  const notes = 'I am X. I have played the centre. I am waiting for O to move.';
+
+  it('tells an agent on the canvas to keep notes about what the canvas cannot show', () => {
+    const system = buildSystemPrompt([], { name: 'Player X', embodied: true });
+    expect(system).toContain('remember tool');
+    expect(system).toContain('which things are yours');
+    expect(buildSystemPrompt([])).not.toContain('remember tool');
+  });
+
+  it('gives the notes back when the agent checks the canvas against its goal', () => {
+    const { system, prompt } = buildReactionDecisionPrompt({ name: 'Player X', goal: 'I play X.', notes, changes: ['An O was moved.'], canvas: state });
+    expect(system).toContain('If what you were waiting for has now happened');
+    expect(prompt).toContain('Your notes to yourself, from earlier:');
+    expect(prompt).toContain(notes);
+    // The notes come before the changes, so the changes are read in their light.
+    expect(prompt.indexOf(notes)).toBeLessThan(prompt.indexOf('An O was moved.'));
+  });
+
+  it('gives the notes back with a message and with a change it acts on', () => {
+    const user = { clientId: 'user-abc123', name: 'Tess' };
+    expect(buildUserPrompt({ id: 'p', text: 'Your move', target: { type: 'canvas' }, user, notes }, state)).toContain(notes);
+    const onChange = buildUserPrompt(
+      { id: 'p', text: 'Noticed', target: { type: 'canvas' }, user: CANVAS_OBSERVER, trigger: 'change', changes: ['An O was moved.'], goal: 'I play X.', notes },
+      state,
+    );
+    expect(onChange).toContain(notes);
+  });
+
+  it('leaves the notes out when there are none', () => {
+    const { prompt } = buildReactionDecisionPrompt({ name: 'Player X', goal: 'I play X.', notes: '  ', changes: ['An O was moved.'], canvas: state });
+    expect(prompt).not.toContain('Your notes to yourself');
+  });
+
+  it('tells an agent that only saved notes that it made no change to the canvas', () => {
+    expect(buildCanvasUpdate(state, 0)).toContain('You made no change to it just now');
+    expect(buildCanvasUpdate(state, 2)).toContain('already includes the 2 changes you just made');
   });
 });

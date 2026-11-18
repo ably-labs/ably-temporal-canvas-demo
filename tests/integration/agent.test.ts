@@ -521,10 +521,12 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       parent,
       childState,
       turnsDone,
-      /** A person adds a shape, and their browser reports the edit. */
+      /**
+       * A person adds a shape. Nobody tells the agent: it is watching the canvas's LiveObjects
+       * state itself, and hears of the change that way.
+       */
       async personAdds(shape: Shape) {
         await object.publish({ path: shapeKey(shape.id), mapCreate: { semantics: 'lww', entries: shapeEntries(shape) } });
-        await parent.signal('canvasChanged', { by: user.name, hops: 0 });
       },
       async stop() {
         chat.stop();
@@ -546,7 +548,14 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       { text: '{"watch": true, "goal": "Every blue triangle on the canvas is in the bottom left corner."}' },
       // A blue triangle appears: the canvas no longer meets the goal, so the agent acts.
       { text: 'The new triangle is blue and sits at the top.\nDECISION: ACT' },
-      { text: 'Collecting it. ', toolCalls: [{ toolName: 'update_shape', input: { id: blueTriangle.id, x: 20, y: 660 } }] },
+      {
+        text: 'Collecting it. ',
+        toolCalls: [
+          { toolName: 'update_shape', input: { id: blueTriangle.id, x: 20, y: 660 } },
+          // It notes what the canvas does not show, for the next time it looks.
+          { toolName: 'remember', input: { notes: 'I have hoarded one blue triangle so far.' } },
+        ],
+      },
       { text: 'It is in the corner now.' },
       // A red square appears: the goal does not cover it, and is still met.
       { text: 'The only blue triangle is in the corner. The new shape is a red rectangle.\nDECISION: IGNORE' },
@@ -560,9 +569,13 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       const afterTriangle = (await setup.childState())!;
       const reaction = afterTriangle.conversation.turns[1];
       expect(reaction).toMatchObject({ trigger: 'change', status: 'completed', user: { name: 'Canvas' } });
-      expect(reaction.prompt).toContain('Noticed a change by Tess');
+      expect(reaction.prompt).toContain('Noticed a change:');
       expect(reaction.prompt).toContain('#3b82f6 triangle');
       expect(reaction.replies).toEqual(['Collecting it.', 'It is in the corner now.']);
+      // Saving notes is not an action on the canvas: only the move shows in the chat.
+      expect(reaction.actions.map((action) => action.tool)).toEqual(['update_shape']);
+      expect(afterTriangle.notes).toBe('I have hoarded one blue triangle so far.');
+      expect(parseAgents(await setup.object.get())[0].notes).toBe('I have hoarded one blue triangle so far.');
       expect(parseCanvas(await setup.object.get()).shapes[0]).toMatchObject({ id: blueTriangle.id, x: 20, y: 660 });
 
       // The goal was worked out from the job.
@@ -588,9 +601,110 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       const second = JSON.stringify(calls()[6].prompt);
       expect(second).toContain(`${RED} rectangle`);
       expect(second).not.toContain('moved from');
+      // Its notes went with it into the check.
+      expect(second).toContain('I have hoarded one blue triangle so far.');
       expect(parseCanvas(await setup.object.get()).shapes).toHaveLength(2);
     } finally {
       await setup.stop();
+    }
+  });
+
+  it.skipIf(liveModel)('lets two agents keep answering each other for as long as the game lasts', async () => {
+    const canvasId = `test-${randomUUID().slice(0, 8)}`;
+    const workflowId = workflowIdForCanvas(canvasId);
+    const template = process.env.CHANNEL_NAMESPACE;
+    const canvasChannelName = channelNameFor(template, workflowId);
+    const taskQueue = `test-${canvasId}`;
+    const object = http.channels.get(canvasChannelName).object;
+    const user = { clientId: 'user-test0001', name: 'Tess' };
+    const ROUNDS = 4;
+
+    // Each player has one piece, and a turn is moving it one step along.
+    const piece = (id: string, y: number): Shape => ({ ...seedShape, id, kind: 'text', x: 0, y, width: 40, height: 40, text: id[0].toUpperCase() });
+    const pieces = { x: piece('xpiece01', 100), o: piece('opiece01', 300) };
+    for (const shape of Object.values(pieces)) {
+      await object.publish({ path: shapeKey(shape.id), mapCreate: { semantics: 'lww', entries: shapeEntries(shape) } });
+    }
+
+    const move = (shape: Shape, round: number): ScriptedStep[] => [
+      { text: 'My turn. ', toolCalls: [{ toolName: 'update_shape', input: { id: shape.id, x: round * 100 } }] },
+      { text: 'Moved.' },
+    ];
+    const answer = (shape: Shape, round: number): ScriptedStep[] => [{ text: 'The other player has moved.\nDECISION: ACT' }, ...move(shape, round)];
+    const rest: ScriptedStep[] = Array.from({ length: 6 }, () => ({ text: 'Nothing for me to do.\nDECISION: IGNORE' }));
+    const goal: ScriptedStep = { text: '{"watch": true, "goal": "After every move by the other player, my piece has moved one step."}' };
+    // O is added first and waits. X is added second and opens. Then they answer each other.
+    const players = {
+      o: scriptedModel([
+        { text: 'There are two pieces. Mine is O.' },
+        { text: 'I will wait for X to move.' },
+        goal,
+        ...Array.from({ length: ROUNDS }, (_, round) => answer(pieces.o, round + 1)).flat(),
+        ...rest,
+      ]),
+      x: scriptedModel([
+        { text: 'There are two pieces. Mine is X.' },
+        ...move(pieces.x, 1),
+        goal,
+        ...Array.from({ length: ROUNDS - 1 }, (_, round) => answer(pieces.x, round + 2)).flat(),
+        ...rest,
+      ]),
+    };
+    const models = { 'anthropic/claude-haiku-5.5': players.o.model, 'anthropic/claude-opus-5.5': players.x.model };
+
+    const { worker, run } = await createCanvasWorker({
+      connection: env.nativeConnection,
+      namespace: env.namespace ?? 'default',
+      ablyApiKey,
+      // Each player has its own model, so each gets its own script.
+      model: (modelId) => models[modelId as keyof typeof models],
+      taskQueue,
+    });
+    const running = run();
+    const addAgent = async (id: string, name: string, model: string, y: number) => {
+      const agent = { id, name, x: 600, y, color: '#8b5cf6', model };
+      await object.publish({
+        path: agentKey(id),
+        mapCreate: { semantics: 'lww', entries: { name: { data: { string: name } }, x: { data: { number: 600 } }, y: { data: { number: y } } } },
+      });
+      const job: PromptInput = { id: randomUUID(), text: `Play the game with the ${name} piece.`, target: { type: 'point', x: 600, y }, user };
+      await env.client.workflow.signalWithStart(CANVAS_WORKFLOW_TYPE, {
+        workflowId,
+        taskQueue,
+        args: [{ canvasId, channelName: canvasChannelName, channelTemplate: template }],
+        signal: 'addAgent',
+        signalArgs: [{ agent, job }],
+      });
+      return env.client.workflow.getHandle(agentWorkflowId(canvasId, id));
+    };
+    const turns = async (handle: Awaited<ReturnType<typeof addAgent>>) =>
+      handle.query<AgentWorkflowState>('state').then((state) => state.completedTurns, () => 0);
+
+    try {
+      const playerO = await addAgent('playero001', 'O', 'anthropic/claude-haiku-5.5', 500);
+      await expect.poll(() => turns(playerO), { timeout: 60_000, interval: 250 }).toBe(1);
+      await expect.poll(async () => (await playerO.query<AgentWorkflowState>('state')).goal?.watch, { timeout: 30_000 }).toBe(true);
+      const playerX = await addAgent('playerx001', 'X', 'anthropic/claude-opus-5.5', 650);
+
+      // X opens, then each answers the other: four moves each, eight in a row with no person
+      // involved. Nothing tells either of them about the other's move but its own watch.
+      await expect.poll(() => turns(playerO), { timeout: 120_000, interval: 500 }).toBe(1 + ROUNDS);
+      await expect.poll(() => turns(playerX), { timeout: 60_000, interval: 500 }).toBe(ROUNDS);
+      const after = parseCanvas(await object.get()).shapes;
+      expect(after.find((shape) => shape.id === pieces.x.id)?.x).toBe(ROUNDS * 100);
+      expect(after.find((shape) => shape.id === pieces.o.id)?.x).toBe(ROUNDS * 100);
+
+      // Each turn after the first was started by the other player's move, and nobody else's.
+      const state = await playerX.query<AgentWorkflowState>('state');
+      expect(state.conversation.turns.slice(1).map((turn) => turn.trigger)).toEqual(Array(ROUNDS - 1).fill('change'));
+      expect(state.conversation.turns[1].prompt).toContain('text "O" was moved from x=0, y=300 to x=100, y=300');
+
+      await env.client.workflow.getHandle(workflowId).terminate('test finished');
+      await playerO.terminate('test finished');
+      await playerX.terminate('test finished');
+    } finally {
+      worker.shutdown();
+      await running;
     }
   });
 
@@ -713,6 +827,90 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       await setup.stop();
     }
   });
+
+  it.skipIf(!liveModel)('plays noughts and crosses between two agents past the first few moves, with the real model', async () => {
+    const canvasId = `test-${randomUUID().slice(0, 8)}`;
+    const workflowId = workflowIdForCanvas(canvasId);
+    const template = process.env.CHANNEL_NAMESPACE;
+    const canvasChannelName = channelNameFor(template, workflowId);
+    const taskQueue = `test-${canvasId}`;
+    const object = http.channels.get(canvasChannelName).object;
+    const user = { clientId: 'user-test0001', name: 'Tess' };
+
+    // The board, five X pieces down the left and four O pieces down the right, as a person sets it up.
+    const piece = (id: string, text: string, color: string, x: number, y: number): Shape => ({
+      ...seedShape,
+      id,
+      kind: 'text',
+      x,
+      y,
+      width: 60,
+      height: 80,
+      color,
+      text,
+    });
+    const setUp: Shape[] = [
+      ...ticTacToeBoard,
+      ...[0, 1, 2, 3, 4].map((index) => piece(`xpiece0${index}`, 'X', '#ef4444', 180, 150 + index * 110)),
+      ...[0, 1, 2, 3].map((index) => piece(`opiece0${index}`, 'O', '#3b82f6', 980, 150 + index * 110)),
+    ];
+    for (const shape of setUp) {
+      await object.publish({ path: shapeKey(shape.id), mapCreate: { semantics: 'lww', entries: shapeEntries(shape) } });
+    }
+
+    const { worker, run } = await createCanvasWorker({
+      connection: env.nativeConnection,
+      namespace: env.namespace ?? 'default',
+      ablyApiKey,
+      model: gateway(process.env.AGENT_MODEL ?? DEFAULT_MODEL),
+      taskQueue,
+    });
+    const running = run();
+    const addAgent = async (id: string, name: string, jobText: string, y: number) => {
+      const agent = { id, name, x: 100, y, color: '#8b5cf6' };
+      await object.publish({
+        path: agentKey(id),
+        mapCreate: { semantics: 'lww', entries: { name: { data: { string: name } }, x: { data: { number: 100 } }, y: { data: { number: y } } } },
+      });
+      const job: PromptInput = { id: randomUUID(), text: jobText, target: { type: 'point', x: 100, y }, user };
+      await env.client.workflow.signalWithStart(CANVAS_WORKFLOW_TYPE, {
+        workflowId,
+        taskQueue,
+        args: [{ canvasId, channelName: canvasChannelName, channelTemplate: template }],
+        signal: 'addAgent',
+        signalArgs: [{ agent, job }],
+      });
+      return env.client.workflow.getHandle(agentWorkflowId(canvasId, id));
+    };
+    /** The pieces that have been played: the ones that are on the board. */
+    const played = async () =>
+      parseCanvas(await object.get()).shapes.filter(
+        (shape) => shape.kind === 'text' && shape.x > 330 && shape.x < 800 && shape.y > 180 && shape.y < 650,
+      );
+
+    try {
+      const playerX = await addAgent('playerx001', 'Player X', 'Play the game of noughts and crosses with the X pieces.', 700);
+      const playerO = await addAgent('playero001', 'Player O', 'Play the game of noughts and crosses with the O pieces.', 760);
+
+      // The game used to stop after four moves. Six moves means each player has answered the other
+      // at least twice more, with nobody telling them it was their turn.
+      await expect.poll(async () => (await played()).length, { timeout: 280_000, interval: 2000 }).toBeGreaterThanOrEqual(6);
+      const onBoard = await played();
+      const count = (text: string) => onBoard.filter((shape) => shape.text === text).length;
+      // They took turns: neither is more than one move ahead.
+      expect(Math.abs(count('X') - count('O'))).toBeLessThanOrEqual(1);
+      // And each kept notes about its own state.
+      expect((await playerX.query<AgentWorkflowState>('state')).notes.length).toBeGreaterThan(0);
+      expect((await playerO.query<AgentWorkflowState>('state')).notes.length).toBeGreaterThan(0);
+
+      await env.client.workflow.getHandle(workflowId).terminate('test finished');
+      await playerO.terminate('test finished');
+      await playerX.terminate('test finished');
+    } finally {
+      worker.shutdown();
+      await running;
+    }
+  }, 320_000);
 
   it.skipIf(liveModel)('retries a failed model step and marks the retry for clients', async () => {
     const { model } = scriptedModel([

@@ -1,6 +1,5 @@
 import type {
   AddAgentBody,
-  CanvasChangedBody,
   NewAgent,
   PromptInput,
   PromptRequestBody,
@@ -30,15 +29,6 @@ export async function sendPrompt(canvasId: string, prompt: PromptInput, agentId?
 export async function addAgent(canvasId: string, agent: NewAgent, job: PromptInput): Promise<void> {
   const body: AddAgentBody = { canvasId, agent, job };
   await post('/api/agents', body);
-}
-
-/**
- * Tells the canvas's agents that this person has changed the canvas. Best-effort: if it fails, the
- * agents hear about the next change instead.
- */
-export async function reportCanvasChange(canvasId: string, by: string): Promise<void> {
-  const body: CanvasChangedBody = { canvasId, by };
-  await post('/api/changes', body).catch((error) => console.warn('[canvas] could not report the change', error));
 }
 
 /** Sets the model an agent uses: the agent on the canvas with `agentId`, or the canvas's own agent. */

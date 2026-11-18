@@ -37,29 +37,12 @@ export interface PromptInput {
    * It is given back to the agent with the request, so that it acts on what is there.
    */
   reading?: string;
+  /** Set by an agent's workflow: the agent's notes to itself about its own state, from earlier turns. */
+  notes?: string;
 }
 
 /** The name a turn carries when it was started by a change to the canvas, not by a person. */
 export const CANVAS_OBSERVER: PromptUser = { clientId: 'canvas', name: 'Canvas' };
-
-/** Tells a canvas's agents that the canvas has changed. */
-export interface CanvasChangeNotice {
-  /** Who made the change: a person's name, or an agent's. */
-  by: string;
-  /**
-   * How many agent reactions led to this change. A person's edit is 0. An agent that acts on a
-   * change passes on one more, and agents stop reacting past a limit, so two agents with clashing
-   * jobs cannot set each other off for ever.
-   */
-  hops: number;
-  /** The agent that made the change, which is not told about its own work. */
-  sourceAgentId?: string;
-}
-
-export interface CanvasChangedBody {
-  canvasId: string;
-  by: string;
-}
 
 export interface PromptRequestBody {
   canvasId: string;

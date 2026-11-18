@@ -72,6 +72,8 @@ export interface AgentActor {
   goal: string;
   /** The id of the model the agent uses. Empty for the default. */
   model: string;
+  /** The agent's notes to itself about its own state, kept between turns. */
+  notes: string;
 }
 
 /** The key on the channel object that holds the model chosen for the canvas's own agent. */
@@ -229,6 +231,7 @@ export function parseAgents(root: unknown): AgentActor[] {
       statusText: typeof actor.statusText === 'string' ? actor.statusText : '',
       goal: typeof actor.goal === 'string' ? actor.goal : '',
       model: typeof actor.model === 'string' ? actor.model : '',
+      notes: typeof actor.notes === 'string' ? actor.notes : '',
     });
   }
   return agents.sort((a, b) => a.id.localeCompare(b.id));

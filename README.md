@@ -40,6 +40,12 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
   new rule, and it works out its goal again.
 - **The Canvas Agent** has no sprite. Its chat is the first tab of the panel, for questions and
   requests about the canvas as a whole.
+- **Agents keep notes.** An agent notes what the canvas does not show: which pieces are its own, what
+  it has done, what it is waiting for. The notes are shown at the top of its chat, and it reads them
+  every time it looks at the canvas again.
+- **Agents answer each other.** An agent hears about every change to the shapes, whoever made it, so
+  two agents can play a game against each other or pass work between them, for as long as it takes.
+  Nothing stops two agents from undoing each other for ever: remove one if that happens.
 - **Each agent has its own model.** Pick it when you add an agent, or change it at the top of an
   agent's chat, the Canvas Agent's included. The choice applies from the agent's next model call.
   The models are Anthropic's, listed in `shared/models.ts`.
@@ -100,28 +106,28 @@ an empty spot, and "asked at x, y to play tic-tac-toe" reads as "set up a game a
 
 ## How agents react to the canvas
 
-An agent does not judge whether a change is "relevant" to its instructions. It keeps a goal, and
-checks the canvas against it:
+An agent does not judge whether a change is "relevant" to its instructions. It keeps a goal, watches
+the canvas for itself, and checks the canvas against the goal:
 
 1. **The agent works out a standing goal.** After its job, and after each later message, an activity
    asks the model to restate the job as the state of the canvas it is there to bring about, in a
    form that covers shapes added later, and to say whether later changes could make it untrue
    (`watch`). The goal is kept in the workflow and written to the agent's sprite in LiveObjects.
-2. **Someone edits the canvas.** A workflow cannot watch LiveObjects, so a moment after a person's
-   last edit their browser calls `POST /api/changes`, which signals the canvas's workflow. An agent
-   that changes the canvas signals the canvas's workflow itself, when its turn ends.
-3. **The canvas's workflow tells its agents**, each with a signal, except the agent that made the
-   change.
-4. **Each agent works out what changed.** It waits a moment for a burst of edits to finish, reads the
+2. **The agent watches the canvas.** A workflow cannot hold a subscription, so each agent's workflow
+   runs a long-lived activity, `watchCanvas`, for as long as the agent is on the canvas. It subscribes
+   to the canvas's LiveObjects state on a realtime connection the worker keeps for this, and signals
+   its own workflow when the shapes or the background change, whoever changed them: a person, another
+   agent, the Canvas Agent or a script. Changes to the agents' sprites do not count.
+3. **The agent works out what changed.** It waits a moment for a burst of edits to finish, reads the
    canvas through the Temporal plugin, and compares it with the canvas as it last accounted for it
-   (`shared/canvas-diff.ts`). Its own changes are never news to it. An agent that is not watching
-   stops here, and no model is called.
-5. **The agent checks the canvas against its goal.** An activity asks the model: does the canvas, as
-   it is now, meet the goal? It checks the shapes the goal covers, the changed ones first, and ends
-   with `DECISION: ACT` or `DECISION: IGNORE`. Nothing goes to the chat for this.
-6. **Only on `ACT` does the agent take a turn**, the same streamed agent loop as for a message, told
-   its goal and what changed, and asked to make the whole canvas meet the goal again. Its chat shows
-   the turn as "Acting on a change".
+   (`shared/canvas-diff.ts`). Its own changes are already accounted for, so hearing about them comes
+   to nothing. An agent that is not watching stops here, and no model is called.
+4. **The agent checks the canvas against its goal.** An activity asks the model: does the canvas, as
+   it is now, meet the goal? It is given the agent's notes, and what changed. It ends with
+   `DECISION: ACT` or `DECISION: IGNORE`. Nothing goes to the chat for this.
+5. **Only on `ACT` does the agent take a turn**, the same streamed agent loop as for a message, told
+   its goal, its notes, what changed and what it found when it checked. Its chat shows the turn as
+   "Acting on a change".
 
 Why a goal: "does this change matter to *order all shapes along the bottom*?" invites the answer
 "no, I already did that". "Is every shape in the row?" has an answer that can be checked, and a new
@@ -131,12 +137,23 @@ When in doubt the agent leans towards acting. A goal that cannot be worked out f
 watching with the job as the goal, and a check with no clear decision counts as `ACT`, because the
 turn that follows can still find nothing to do, while a missed change is the agent failing at its job.
 
-An agent's own change can set off another agent, which can set off the first again. Each notice
-carries a count of how many agent reactions led to it, and agents stop reacting after three, so two
-agents with clashing goals cannot go round for ever. A person's edit starts the count again.
+### The watching activity
 
-The notice says only that something changed. The agent reads the canvas itself, so a missed or
-late notice loses nothing: the next one covers every change since the agent last looked.
+- It lasts an hour, then returns, and the workflow starts it again, so no single run lasts for ever.
+  It heartbeats, so if its worker stops, Temporal starts it on another.
+- It signals only that something changed. The agent reads the canvas to find out what, so nothing is
+  lost while no watch is in place: each run starts by telling the agent to look.
+- Removing an agent cancels its workflow, which cancels the watch.
+- Agents can set each other off, and nothing limits that. Two agents with goals that clash will keep
+  undoing each other until one is removed.
+
+### An agent's notes
+
+The canvas shows where things are, not what they mean to an agent. Deciding whose turn it is from
+the positions of nine pieces, afresh each time, goes wrong. So an agent on the canvas has a
+`remember` tool: it saves notes to itself ("I am X. I have played the centre and a corner. I am
+waiting for O."), which replace its earlier ones. The workflow keeps them, writes them to the agent's
+sprite for people to read, and gives them back with every check and every turn.
 
 ## Choosing a model
 
@@ -296,12 +313,12 @@ long-running process.
 ## Layout
 
 ```
-api/        Vercel functions: token signing, prompts, agents, models and canvas changes -> workflow signals, conversation <- workflow query
+api/        Vercel functions: token signing, prompts, agents and models -> workflow signals, conversation <- workflow query
 dev/        Vite plugin that serves api/ during local development
 server/     Environment helpers for the worker and the functions
 shared/     Canvas model, tool-call planning, prompts, naming. Pure, used by browser, workflow and tests
 src/        React app
-worker/     Temporal worker: workflows, activities, model tools
+worker/     Temporal worker: workflows, activities, model tools, the canvas watcher
 tests/      Unit and integration tests
 ```
 
@@ -315,12 +332,9 @@ tests/      Unit and integration tests
   replay with newer code: terminate it, and the next prompt starts a fresh one.
 - LiveObjects is the only copy of a canvas. It expires after the channel's object retention period
   with no update. A real app keeps a durable copy in its own database.
-- Agents hear about a person's edits from that person's browser. An edit made by another kind of
-  client, such as a script that writes to LiveObjects, is not reported, and agents see it only when
-  the next reported change makes them look.
-- Adding an agent costs one extra model call, for it to study the canvas, and a few seconds before
-  its first reply.
-- Every reported change costs one short model call for each agent on the canvas that is keeping
+- Each agent on a canvas holds one activity open for as long as it is there, and the worker one
+  more realtime connection for all of them.
+- Every change to the shapes costs one short model call for each agent on the canvas that is keeping
   watch, to check the canvas against its goal. Each message to an agent costs one more, to work out
   its goal again.
 - An agent that keeps a goal undoes edits that break it. Ask it to recolour a shape and then

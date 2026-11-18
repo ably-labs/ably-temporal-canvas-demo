@@ -44,11 +44,7 @@ export interface CanvasApi {
 
 const report = (action: string) => (error: unknown) => console.error(`[canvas] ${action} failed`, error);
 
-/**
- * @param onEdit Called each time this person changes a shape or the background. The workspace
- *   uses it to tell the canvas's agents, which cannot see LiveObjects changes for themselves.
- */
-export function useCanvas(onEdit?: () => void): CanvasApi {
+export function useCanvas(): CanvasApi {
   const { value, object, error } = useObject();
   const canvas = useMemo(() => parseCanvas(value), [value]);
   const agents = useMemo(() => parseAgents(value), [value]);
@@ -58,10 +54,9 @@ export function useCanvas(onEdit?: () => void): CanvasApi {
       const id = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
       const full: Shape = { ...shape, id, z: nextZ(parseCanvas(object?.compact()).shapes) };
       object?.set(shapeKey(id), LiveMap.create({ ...full })).catch(report('add shape'));
-      onEdit?.();
       return id;
     },
-    [object, onEdit],
+    [object],
   );
 
   const updateShape = useCallback(
@@ -76,25 +71,22 @@ export function useCanvas(onEdit?: () => void): CanvasApi {
           }
         })
         .catch(report('update shape'));
-      onEdit?.();
     },
-    [object, onEdit],
+    [object],
   );
 
   const removeShape = useCallback(
     (id: string) => {
       object?.remove(shapeKey(id)).catch(report('remove shape'));
-      onEdit?.();
     },
-    [object, onEdit],
+    [object],
   );
 
   const setBackground = useCallback(
     (color: string) => {
       object?.set('background', color).catch(report('set background'));
-      onEdit?.();
     },
-    [object, onEdit],
+    [object],
   );
 
   const addAgent = useCallback(

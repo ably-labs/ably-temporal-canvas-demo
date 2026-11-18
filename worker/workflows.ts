@@ -18,10 +18,11 @@
  *   3. The tool results go back to the model for the next step, until it answers with text.
  *
  * An agent on the canvas also acts without being asked. It restates its job as a standing goal:
- * the state of the canvas the job is there to bring about. The canvas's workflow tells its agents
- * when the canvas changes: a browser reports people's edits, and each agent reports its own. An
- * agent then reads the canvas, works out what changed since it last looked, and asks the model
- * whether the canvas still meets its goal. Only if it does not does the agent take a turn.
+ * the state of the canvas the job is there to bring about. For as long as it is on the canvas it
+ * runs an activity that subscribes to the canvas's LiveObjects state and signals the workflow when
+ * the shapes change, whoever changed them. The agent then reads the canvas, works out what changed
+ * since it last looked, and asks the model whether the canvas still meets its goal. Only if it
+ * does not does the agent take a turn. It keeps notes about its own state between turns.
  *
  * Each workflow is also its conversation's store. It keeps each turn's prompt, reply and actions,
  * with the channel serial of the last message they account for. A client reads them with the
@@ -84,13 +85,11 @@ import {
   channelNameFor,
   spaceChannelNameFor,
   TURN_MESSAGE_NAME,
-  workflowIdForCanvas,
 } from '../shared/config.js';
 import { newerSerial, replyText, snapshotConversation, trimTurns } from '../shared/conversation.js';
 import {
   type ActionEvent,
   CANVAS_OBSERVER,
-  type CanvasChangeNotice,
   type NewAgent,
   type PromptInput,
   type StoredConversation,
@@ -98,6 +97,10 @@ import {
   type TurnEvent,
 } from '../shared/protocol.js';
 import type { CanvasActivities, StepToolCall } from './activities.js';
+
+/** The tool an agent keeps its notes with. It matches `REMEMBER_TOOL` in `tools.ts`, which a workflow cannot import. */
+const REMEMBER_TOOL = 'remember';
+const MAX_NOTES_LENGTH = 800;
 
 /** An agent on the canvas, as the canvas's workflow remembers it. */
 export interface AgentRecord {
@@ -153,6 +156,8 @@ export interface AgentWorkflowInput {
   goal?: StandingGoal;
   /** The model chosen for the agent. Unset, the worker's default is used. */
   model?: string;
+  /** The agent's notes to itself about its own state. */
+  notes?: string;
 }
 
 export interface AgentWorkflowState {
@@ -166,6 +171,7 @@ export interface AgentWorkflowState {
   /** The agent's standing goal, once it has worked one out from its job. */
   goal?: StandingGoal;
   model?: string;
+  notes: string;
 }
 
 export interface AddAgentInput {
@@ -178,10 +184,11 @@ export const promptSignal = defineSignal<[PromptInput]>('prompt');
 export const addAgentSignal = defineSignal<[AddAgentInput]>('addAgent');
 export const removeAgentSignal = defineSignal<[string]>('removeAgent');
 /**
- * The canvas has changed. Sent to the canvas's workflow by the API, for people's edits, and by its
- * agents, for their own. The canvas's workflow sends it on to every agent but the one that made the change.
+ * The shapes or the background of the canvas have changed. An agent's own `watchCanvas` activity
+ * sends it to the agent's workflow. It says only that something changed: the agent reads the
+ * canvas to find out what.
  */
-export const canvasChangedSignal = defineSignal<[CanvasChangeNotice]>('canvasChanged');
+export const canvasChangedSignal = defineSignal('canvasChanged');
 /** Sets the model the workflow's agent uses, from its next model call on. */
 export const setModelSignal = defineSignal<[string]>('setModel');
 export const stateQuery = defineQuery<CanvasWorkflowState | AgentWorkflowState>('state');
@@ -194,8 +201,8 @@ const MODEL_HISTORY_TURNS = 6;
 const TURNS_BEFORE_CONTINUE_AS_NEW = 40;
 /** How long an agent waits after a change before it looks, so a burst of edits is one change to it. */
 const SETTLE_MS = 1500;
-/** How many agent reactions one edit can set off in a row, before agents stop reacting to each other. */
-const MAX_REACTION_HOPS = 3;
+/** How long one run of the watching activity lasts. The workflow starts another when it ends. */
+const WATCH_FOR_MS = 60 * 60 * 1000;
 /** How long an agent takes to walk to what it is about to change, so people see it arrive first. */
 const WALK_MS = 300;
 
@@ -210,6 +217,14 @@ const { streamStep, askModel } = proxyActivities<CanvasActivities>({
   retry: { maximumAttempts: 3 },
   // Wait for a cancelled step to stop piping, so its last messages land before the abort.
   cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+});
+
+// An agent's watch on its canvas. It runs for as long as the agent does: if a worker stops
+// heartbeating, Temporal starts the activity again on another, for as many times as it takes.
+const { watchCanvas } = proxyActivities<CanvasActivities>({
+  startToCloseTimeout: WATCH_FOR_MS + 5 * 60 * 1000,
+  heartbeatTimeout: '30 seconds',
+  retry: { initialInterval: '1 second', maximumInterval: '30 seconds' },
 });
 
 // Canvas reads and writes. Every attempt stays inside Ably's two-minute deduplication window.
@@ -291,20 +306,6 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
       .catch((error) => log.warn('Could not remove the agent from the canvas', { agentId, error: describeError(error) }));
   });
 
-  /** Tells every agent on the canvas, except the one that made the change, that the canvas has changed. */
-  const tellAgents = async (notice: CanvasChangeNotice) => {
-    await Promise.all(
-      agents
-        .filter((agent) => agent.id !== notice.sourceAgentId)
-        .map((agent) =>
-          getExternalWorkflowHandle(agent.workflowId)
-            .signal(canvasChangedSignal, notice)
-            .catch((error) => log.warn('Could not tell an agent about a change', { agentId: agent.id, error: describeError(error) })),
-        ),
-    );
-  };
-  setHandler(canvasChangedSignal, tellAgents);
-
   setHandler(stateQuery, () => ({
     canvasId: input.canvasId,
     channelName: input.channelName,
@@ -331,12 +332,10 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     }
     const prompt = queue.shift()!;
     activeTurnId = prompt.id;
-    const result = await runTurn(context, prompt, conversation);
+    await runTurn(context, prompt, conversation);
     activeTurnId = null;
     completedTurns += 1;
     conversation.turns = trimTurns(conversation.turns);
-    // The canvas's own agent changed the canvas: its agents may have something to do about that.
-    if (result.plans.length > 0) await tellAgents({ by: CANVAS_AGENT_NAME, hops: 0 });
 
     if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
       // An agent that is being added or removed must be settled before this run ends.
@@ -358,8 +357,9 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
   let lastSeen = input.lastSeen;
   let goal = input.goal;
   let model = input.model;
-  /** Changes the agent has been told about and has not looked at yet, merged into one. */
-  const noticed: { change: { by: string[]; hops: number } | null } = { change: null };
+  let notes = input.notes ?? '';
+  /** Whether the canvas has changed since the agent last looked. */
+  const canvas = { changed: false };
 
   setHandler(promptSignal, (prompt) => {
     queue.push(prompt);
@@ -367,12 +367,8 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
   setHandler(setModelSignal, (modelId) => {
     model = modelId;
   });
-  setHandler(canvasChangedSignal, (notice) => {
-    const pending = noticed.change;
-    noticed.change = {
-      by: [...new Set([...(pending?.by ?? []), notice.by])],
-      hops: Math.min(pending?.hops ?? notice.hops, notice.hops),
-    };
+  setHandler(canvasChangedSignal, () => {
+    canvas.changed = true;
   });
   setHandler(stateQuery, () => ({
     agentId: input.agentId,
@@ -384,6 +380,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     conversation: snapshotConversation(conversation),
     goal,
     model,
+    notes,
   }));
   setHandler(conversationQuery, () => snapshotConversation(conversation));
 
@@ -393,15 +390,26 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     identity: { name: input.name, embodied: true },
     actorKey: agentKey(input.agentId),
     modelId: () => model,
+    notes: {
+      read: () => notes,
+      write: (text) => {
+        notes = text;
+      },
+    },
   };
 
-  /** Tells the canvas's workflow, and through it the other agents, that this agent changed the canvas. */
-  const tellOthers = async (hops: number) => {
-    const notice: CanvasChangeNotice = { by: input.name, hops, sourceAgentId: input.agentId };
-    await getExternalWorkflowHandle(workflowIdForCanvas(input.canvasId))
-      .signal(canvasChangedSignal, notice)
-      .catch((error) => log.warn('Could not report a change to the canvas workflow', { error: describeError(error) }));
-  };
+  // Watch the canvas for as long as the agent is on it. The activity signals this workflow when the
+  // shapes change, whoever changed them: a person, another agent or this one. It ends by itself now
+  // and then, and is started again, so no one run of it lasts for ever. Cancelling the workflow,
+  // which is how an agent is removed, cancels the watch with it.
+  const watching = new CancellationScope();
+  const watch = watching
+    .run(async () => {
+      for (;;) await watchCanvas({ canvasChannelName: input.canvasChannelName, forMs: WATCH_FOR_MS });
+    })
+    .catch((error) => {
+      if (!isCancellation(error)) log.error('The agent stopped watching the canvas', { error: describeError(error) });
+    });
 
   /** What people have asked the agent since its job, most recent last. */
   const laterRequests = () =>
@@ -435,7 +443,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
    * changes go on top of the canvas as it last accounted for it, and not the canvas as it is now,
    * so an edit someone else made during the turn is still a change the agent has yet to look at.
    */
-  const takeTurn = async (prompt: PromptInput, baseline: CanvasSnapshot | undefined, hops: number) => {
+  const takeTurn = async (prompt: PromptInput, baseline: CanvasSnapshot | undefined) => {
     activeTurnId = prompt.id;
     // The first message is the agent's job. It studies the canvas before it starts on it.
     const isJob = conversation.turns.length === 0 && !prompt.trigger;
@@ -447,24 +455,23 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     if (before) lastSeen = result.plans.reduce(applyPlan, before);
     // A message can set the agent's job or change it, so its goal is worked out again.
     if (!prompt.trigger) await workOutGoal();
-    if (result.plans.length > 0) await tellOthers(hops);
   };
 
   /** Looks at what changed, asks the model whether the canvas still meets the agent's goal, and acts if it does not. */
-  const reactTo = async (change: { by: string[]; hops: number }) => {
-    const canvas = parseCanvas(await ably.channels.get(input.canvasChannelName).object.get());
+  const lookAtCanvas = async () => {
+    const now = parseCanvas(await ably.channels.get(input.canvasChannelName).object.get());
     const standing = goal;
     // The agent is not keeping watch: its job was done once and for all, or its first turn never
     // got as far as reading the canvas. It does not look at changes, and no model is asked.
     if (!lastSeen || !standing?.watch) {
-      lastSeen = canvas;
+      lastSeen = now;
       return;
     }
-    const changes = describeChanges(lastSeen, canvas);
-    // Nothing changed that the agent has not accounted for, or this is the end of a chain of
-    // agents reacting to each other.
-    if (changes.length === 0 || change.hops >= MAX_REACTION_HOPS) {
-      lastSeen = canvas;
+    // What changed since the agent last accounted for the canvas. Its own changes are already
+    // accounted for, so the watch telling it about them comes to nothing here.
+    const changes = describeChanges(lastSeen, now);
+    if (changes.length === 0) {
+      lastSeen = now;
       return;
     }
 
@@ -474,7 +481,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     // What the agent found when it checked the canvas goes with it into the turn.
     let reading: string | undefined;
     try {
-      const question = buildReactionDecisionPrompt({ name: input.name, goal: standing.goal, changes, canvas });
+      const question = buildReactionDecisionPrompt({ name: input.name, goal: standing.goal, notes, changes, canvas: now });
       const decision = parseReactionDecision(await askModel({ ...question, modelId: model }));
       act = decision.act;
       reading = decision.reason || undefined;
@@ -485,13 +492,13 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     if (!act) {
       // The canvas still meets the goal. Nothing goes in the agent's chat.
       await updateActor(context, { status: 'idle', statusText: '' });
-      lastSeen = canvas;
+      lastSeen = now;
       return;
     }
 
     const prompt: PromptInput = {
       id: uuid4(),
-      text: summariseChanges(changes, change.by),
+      text: summariseChanges(changes),
       target: { type: 'canvas' },
       user: CANVAS_OBSERVER,
       trigger: 'change',
@@ -499,26 +506,28 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
       goal: standing.goal,
       ...(reading ? { reading } : {}),
     };
-    await takeTurn(prompt, canvas, change.hops + 1);
+    await takeTurn(prompt, now);
   };
 
   for (;;) {
-    if (queue.length === 0 && !noticed.change) await condition(() => queue.length > 0 || noticed.change !== null);
+    if (queue.length === 0 && !canvas.changed) await condition(() => queue.length > 0 || canvas.changed);
 
     if (queue.length > 0) {
       // A message from a person comes before a change the agent has noticed.
-      await takeTurn(queue.shift()!, lastSeen, 0);
+      await takeTurn(queue.shift()!, lastSeen);
     } else {
       // Let a burst of edits finish, so the agent looks once at where things ended up.
       await sleep(SETTLE_MS);
       if (queue.length > 0) continue;
-      const change = noticed.change;
-      noticed.change = null;
-      if (change) await reactTo(change);
+      canvas.changed = false;
+      await lookAtCanvas();
     }
 
     if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
-      await continueAsNew<typeof agentWorkflow>({ ...input, conversation, pending: queue, lastSeen, goal, model });
+      // The next run starts its own watch.
+      watching.cancel();
+      await watch;
+      await continueAsNew<typeof agentWorkflow>({ ...input, conversation, pending: queue, lastSeen, goal, model, notes });
     }
   }
 }
@@ -534,6 +543,8 @@ interface TurnContext {
   actorKey?: string;
   /** The model chosen for the agent, read at each model call, so a change takes effect mid-turn. */
   modelId(): string | undefined;
+  /** The agent's notes to itself. Only agents on the canvas keep them. */
+  notes?: { read(): string; write(text: string): void };
 }
 
 interface TurnResult {
@@ -610,7 +621,7 @@ async function runTurn(
 
     const messages: ModelMessage[] = [
       ...historyMessages(earlier),
-      { role: 'user', content: buildUserPrompt({ ...prompt, reading }, canvas) },
+      { role: 'user', content: buildUserPrompt({ ...prompt, reading, notes: context.notes?.read() }, canvas) },
     ];
 
     for (; step < MAX_STEPS; step++) {
@@ -623,6 +634,7 @@ async function runTurn(
         messages,
         allowTools: step < MAX_STEPS - 1,
         modelId: context.modelId(),
+        keepsNotes: context.notes !== undefined,
       });
       messages.push(...result.responseMessages);
       turn.replies[step] = result.text.trim();
@@ -634,6 +646,20 @@ async function runTurn(
       const toolResults: Extract<ModelMessage, { role: 'tool' }>['content'] = [];
       let applied = 0;
       for (const call of pending) {
+        if (call.toolName === REMEMBER_TOOL && context.notes) {
+          // The agent's notes to itself. They change nothing on the canvas, and are not an action in
+          // its chat: they are kept here, and shown on its sprite for people to read.
+          const text = String((call.input as { notes?: unknown } | null)?.notes ?? '').slice(0, MAX_NOTES_LENGTH);
+          context.notes.write(text);
+          await updateActor(context, { notes: text });
+          toolResults.push({
+            type: 'tool-result',
+            toolCallId: call.toolCallId,
+            toolName: call.toolName,
+            output: { type: 'text', value: 'Saved. You will be given these notes the next time you look at the canvas.' },
+          });
+          continue;
+        }
         const plan = planToolCall(call, canvas, { newShapeId });
         await walkTo(context, targetShape(plan, canvas), describeActivity(call, plan, canvas));
         const outcome = await executePlan(canvasChannelName, plan);
@@ -712,6 +738,7 @@ interface ActorUpdate {
   status?: AgentStatus;
   statusText?: string;
   goal?: string;
+  notes?: string;
 }
 
 /**

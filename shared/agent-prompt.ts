@@ -43,6 +43,7 @@ export function buildSystemPrompt(collaborators: string[], identity: AgentIdenti
         `You are ${identity.name}, an agent that lives on a shared drawing canvas as a small character. Several people, and other agents, edit the canvas at the same time.`,
         'The first message of this conversation is the job you were given when you were added to the canvas. Do it, and keep to it when later messages ask for more.',
         'Look before you act. The canvas is rarely empty, and what is on it may already be part of what your job needs: a board to play on, a drawing to add to, a row to extend. Work out what the shapes form together, use what is there, and never make again something the canvas already has.',
+        'You keep notes to yourself with the remember tool, and they are given back to you each time you look at the canvas. The canvas shows where things are, but not what they mean to you. So note what you cannot read off it: which things are yours, what you have done so far, what you are waiting for and what you mean to do next. Save them in the same response as your other tool calls, whenever any of that changes.',
         'Your job is a standing goal for the canvas, and you are told when the canvas changes. When a change leaves the canvas short of that goal, put it right without being asked. When it does not, leave the canvas alone.',
       ]
     : [`You are ${identity.name}, a collaborator on a shared drawing canvas that several people edit at the same time.`];
@@ -83,6 +84,7 @@ export function buildUserPrompt(prompt: PromptInput, canvas: CanvasSnapshot): st
       'The canvas right now, with those changes already in it, before you make any change of your own:',
       describeCanvas(canvas),
       '',
+      ...notesLines(prompt.notes),
       ...readingLines(prompt.reading),
       'Make the whole canvas meet your goal again. That can mean changing shapes you dealt with before, for example moving them to make room for a new one, and not only the shapes that changed.',
       'Change only what the goal covers, and leave everything else as it is.',
@@ -122,10 +124,17 @@ export function buildUserPrompt(prompt: PromptInput, canvas: CanvasSnapshot): st
     'The canvas right now, before you make any change:',
     describeCanvas(canvas),
     '',
+    ...notesLines(prompt.notes),
     ...readingLines(prompt.reading),
     context,
     prompt.text,
   ].join('\n');
+}
+
+/** The agent's notes to itself from earlier turns, given back to it with what it is about to act on. */
+function notesLines(notes: string | undefined): string[] {
+  if (!notes?.trim()) return [];
+  return ['Your notes to yourself, from earlier:', notes.trim(), ''];
 }
 
 /** The agent's own reading of the canvas, given back to it with the request it is about to act on. */
@@ -167,9 +176,11 @@ export function buildSurveyPrompt(input: { name: string; job: string; canvas: Ca
  */
 export function buildCanvasUpdate(canvas: CanvasSnapshot, appliedChanges: number): string {
   const yours =
-    appliedChanges === 1 ? 'the 1 change you just made' : `the ${appliedChanges} changes you just made`;
+    appliedChanges === 0
+      ? 'You made no change to it just now. It includes'
+      : `This state already includes ${appliedChanges === 1 ? 'the 1 change you just made' : `the ${appliedChanges} changes you just made`}, and`;
   return [
-    `The canvas now. This state already includes ${yours}, and any edits other people made meanwhile.`,
+    `The canvas now. ${yours} any edits other people made meanwhile.`,
     'Do not repeat a change that is already shown here. If the request is done, reply without calling tools.',
     describeCanvas(canvas),
   ].join('\n');
@@ -249,6 +260,8 @@ export const IGNORE = 'IGNORE';
 export function buildReactionDecisionPrompt(input: {
   name: string;
   goal: string;
+  /** The agent's notes to itself about its own state. */
+  notes?: string;
   changes: string[];
   canvas: CanvasSnapshot;
 }): { system: string; prompt: string } {
@@ -259,12 +272,14 @@ export function buildReactionDecisionPrompt(input: {
     '- If any shape your goal covers does not meet it, the goal is not met, even when everything else is in place.',
     '- A change that undoes something you did means the goal is not met.',
     '- The goal is met only if you can see that every shape it covers satisfies it. Changes to shapes the goal does not cover do not matter.',
+    '- Use your notes. They say what the canvas cannot: which things are yours, what you have done and what you were waiting for. If what you were waiting for has now happened, the goal is not met until you have acted on it.',
     '- When you cannot tell, treat the goal as not met.',
     `Answer in at most three short sentences of checking, then a last line that is exactly "DECISION: ${REACT}" if the goal is not met and you must act, or "DECISION: ${IGNORE}" if the goal is met.`,
   ].join('\n');
   const prompt = [
     `Your standing goal: ${input.goal}`,
     '',
+    ...notesLines(input.notes),
     'What changed on the canvas since you last looked:',
     ...input.changes.map((change) => `- ${change}`),
     '',
