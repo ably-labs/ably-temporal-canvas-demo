@@ -4,7 +4,6 @@
  */
 
 import { isAgentModel } from './models.js';
-import { DEVICE_ID } from './people.js';
 
 /** What the user pointed at when they asked the agent for something. */
 export type PromptTarget =
@@ -16,11 +15,6 @@ export type PromptTarget =
 export interface PromptUser {
   clientId: string;
   name: string;
-  /**
-   * The device this person's browser registered with Ably for push notifications, if they turned
-   * them on. An agent sends a notification to it when the person is no longer on the canvas.
-   */
-  deviceId?: string;
 }
 
 /** One request to the agent. `id` doubles as the turn id and the AI Transport `requestId`. */
@@ -169,7 +163,6 @@ export function validatePrompt(value: unknown): PromptInput {
     user: {
       clientId: user.clientId.slice(0, 64),
       name: user.name.slice(0, 40),
-      ...(typeof user.deviceId === 'string' && DEVICE_ID.test(user.deviceId) ? { deviceId: user.deviceId } : {}),
     },
   };
 }

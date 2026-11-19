@@ -89,7 +89,6 @@ import {
 import { newerSerial, replyText, snapshotConversation, trimTurns } from '../shared/conversation.js';
 import {
   buildNotification,
-  DEVICE_ID,
   findPerson,
   MAX_NOTIFICATION_LENGTH,
   parseDevices,
@@ -1085,11 +1084,9 @@ async function listPresent(canvasChannelName: string): Promise<Person[] | undefi
   try {
     const page = await statusAbly.channels.get(spaceChannelNameFor(canvasChannelName)).presence.get({ limit: 100 });
     return page.items.map((member) => {
-      const profile = (member.data as { profileUpdate?: { current?: { name?: unknown; deviceId?: unknown } } } | undefined)?.profileUpdate?.current;
+      const profile = (member.data as { profileUpdate?: { current?: { name?: unknown } } } | undefined)?.profileUpdate?.current;
       const name = profile?.name;
-      // A browser with notifications on says in presence how to reach it once it has left.
-      const deviceId = typeof profile?.deviceId === 'string' && DEVICE_ID.test(profile.deviceId) ? profile.deviceId : undefined;
-      return { clientId: member.clientId, name: typeof name === 'string' && name ? name : member.clientId, ...(deviceId ? { deviceId } : {}) };
+      return { clientId: member.clientId, name: typeof name === 'string' && name ? name : member.clientId };
     });
   } catch (error) {
     if (isCancellation(error)) throw error;
@@ -1127,7 +1124,7 @@ async function notifyPerson(
   if (present?.some((member) => member.clientId === person.clientId)) {
     return { ok: true, summary: `${person.name} is on the canvas, so no notification was sent` };
   }
-  const deviceId = (await readDevices(canvasChannelName))[person.clientId] ?? person.deviceId;
+  const deviceId = (await readDevices(canvasChannelName))[person.clientId];
   if (!deviceId) {
     return { ok: false, summary: `${person.name} has left the canvas and has not turned on notifications, so they could not be told.` };
   }
@@ -1152,14 +1149,14 @@ async function readDevices(canvasChannelName: string): Promise<Record<string, st
 async function sendNotification(
   people: PeopleContext,
   agentName: string,
-  person: Person,
+  person: Person & { deviceId: string },
   message: string,
   tag: string,
 ): Promise<{ ok: boolean; summary: string }> {
   try {
     // A retried publish sends the notification again. The tag makes the second replace the first.
     await ably.push.admin.publish(
-      { deviceId: person.deviceId! },
+      { deviceId: person.deviceId },
       buildNotification({ agentName, canvasId: people.canvasId, agentId: people.agentId, clientId: person.clientId, message, tag }),
     );
     return { ok: true, summary: `Notified ${person.name}: ${message}` };

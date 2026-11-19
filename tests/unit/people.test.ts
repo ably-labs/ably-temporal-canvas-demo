@@ -3,7 +3,7 @@ import { buildSystemPrompt } from '../../shared/agent-prompt';
 import { buildNotification, deviceKey, findPerson, MAX_PEOPLE, parseDevices, peopleAway, peopleToNotify, type Person, rememberPerson } from '../../shared/people';
 import { validatePrompt } from '../../shared/protocol';
 
-const tess: Person = { clientId: 'user-tess', name: 'Tess', deviceId: 'device-0001' };
+const tess: Person = { clientId: 'user-tess', name: 'Tess' };
 const omar: Person = { clientId: 'user-omar', name: 'Omar' };
 
 describe('the people an agent has worked for', () => {
@@ -12,10 +12,8 @@ describe('the people an agent has worked for', () => {
     expect(people).toEqual([omar, tess]);
   });
 
-  it('takes how to reach someone from their latest request', () => {
-    // Tess turned notifications off: her next request comes without a device.
-    expect(rememberPerson([tess], { clientId: tess.clientId, name: 'Tess' })).toEqual([{ clientId: tess.clientId, name: 'Tess' }]);
-    expect(rememberPerson([omar], { ...omar, deviceId: 'device-0002' })[0].deviceId).toBe('device-0002');
+  it('keeps the latest name of a person, and nothing of how to reach them', () => {
+    expect(rememberPerson([tess], { clientId: tess.clientId, name: 'Tessa' })).toEqual([{ clientId: tess.clientId, name: 'Tessa' }]);
   });
 
   it('keeps only the most recent people', () => {
@@ -39,7 +37,9 @@ describe('the people an agent has worked for', () => {
 });
 
 describe('who is told how a turn went', () => {
-  const ravi: Person = { clientId: 'user-ravi', name: 'Ravi', deviceId: 'device-0003' };
+  const ravi: Person = { clientId: 'user-ravi', name: 'Ravi' };
+  // Tess and Ravi have the bell on. Omar does not.
+  const devices = { [tess.clientId]: 'device-0001', [ravi.clientId]: 'device-0003' };
 
   it('reads the devices that browsers keep on the canvas, and nothing else', () => {
     const root = { [deviceKey('user-tess')]: 'device-0001', [deviceKey('user-omar')]: 'no', [deviceKey('user-ravi')]: 7, shape_a1: {}, background: '#ffffff' };
@@ -47,29 +47,31 @@ describe('who is told how a turn went', () => {
     expect(parseDevices(undefined)).toEqual({});
   });
 
-  it('tells everyone the agent has worked for who is away, whoever began the turn', () => {
+  it('tells everyone the agent has worked for who is away with the bell on, whoever began the turn', () => {
     // Nobody was on the canvas when the turn began: the agent acted on a change by itself.
-    expect(peopleToNotify({ known: [tess, omar], atStart: [], present: [], devices: {} })).toEqual([tess]);
+    expect(peopleToNotify({ known: [tess, omar], atStart: [], present: [], devices })).toEqual([{ ...tess, deviceId: 'device-0001' }]);
+  });
+
+  it('tells nobody whose bell is off', () => {
+    expect(peopleToNotify({ known: [tess, omar], atStart: [ravi], present: [], devices: {} })).toEqual([]);
   });
 
   it('tells nobody who is on the canvas', () => {
-    expect(peopleToNotify({ known: [tess], atStart: [tess, ravi], present: [tess, ravi], devices: {} })).toEqual([]);
+    expect(peopleToNotify({ known: [tess], atStart: [tess, ravi], present: [tess, ravi], devices })).toEqual([]);
   });
 
   it('tells someone who was only watching when the turn began, and has left', () => {
-    expect(peopleToNotify({ known: [], atStart: [ravi], present: [], devices: {} })).toEqual([ravi]);
+    expect(peopleToNotify({ known: [], atStart: [ravi], present: [], devices })).toEqual([{ ...ravi, deviceId: 'device-0003' }]);
   });
 
-  it('reaches someone through the device on the canvas, which is newer than their last request', () => {
-    const devices = { [omar.clientId]: 'device-0002', [tess.clientId]: 'device-0009' };
-    expect(peopleToNotify({ known: [tess, omar], atStart: [], present: [], devices })).toEqual([
-      { ...tess, deviceId: 'device-0009' },
-      { ...omar, deviceId: 'device-0002' },
-    ]);
+  it('counts someone as on the canvas when their browser is there in another tab', () => {
+    // Tess came back in a new tab, which is a new person to the demo, on the same browser.
+    const tessAgain: Person = { clientId: 'user-tess2', name: 'Brisk Otter' };
+    expect(peopleToNotify({ known: [tess], atStart: [], present: [tessAgain], devices: { ...devices, [tessAgain.clientId]: 'device-0001' } })).toEqual([]);
   });
 
   it('tells each person once', () => {
-    expect(peopleToNotify({ known: [tess], atStart: [{ clientId: tess.clientId, name: 'Tess' }], present: [], devices: {} })).toEqual([tess]);
+    expect(peopleToNotify({ known: [tess], atStart: [tess], present: [], devices })).toEqual([{ ...tess, deviceId: 'device-0001' }]);
   });
 });
 
@@ -101,16 +103,10 @@ describe('what an agent is told about notifications', () => {
   });
 });
 
-describe('the device a request carries', () => {
+describe('who a request is from', () => {
   const prompt = { id: 'prompt-0001', text: 'Hello', target: { type: 'canvas' }, user: { clientId: 'user-tess', name: 'Tess' } };
 
-  it('is kept when it looks like a device id', () => {
-    expect(validatePrompt({ ...prompt, user: { ...prompt.user, deviceId: '01HZX3K9Q2M4N6P8R0T2V4W6Y8' } }).user.deviceId).toBe('01HZX3K9Q2M4N6P8R0T2V4W6Y8');
-  });
-
-  it('is dropped when it does not', () => {
-    expect(validatePrompt(prompt).user).toEqual(prompt.user);
-    expect(validatePrompt({ ...prompt, user: { ...prompt.user, deviceId: 'not a device!' } }).user).toEqual(prompt.user);
-    expect(validatePrompt({ ...prompt, user: { ...prompt.user, deviceId: 42 } }).user).toEqual(prompt.user);
+  it('carries a client id and a name, and nothing else', () => {
+    expect(validatePrompt({ ...prompt, user: { ...prompt.user, deviceId: '01HZX3K9Q2M4N6P8R0T2V4W6Y8' } }).user).toEqual(prompt.user);
   });
 });

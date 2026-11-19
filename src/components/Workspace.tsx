@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSpace } from '@ably/spaces/react';
 import type { AgentActor } from '../../shared/canvas';
 import { CANVAS_AGENT_NAME, isValidAgentId } from '../../shared/config';
@@ -67,10 +67,7 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
   // Enter the space, so this user appears in everyone's avatar stack and can share a cursor.
   useEffect(() => {
     if (!space) return;
-    // With notifications on, the profile says how to reach this browser, so that an agent can tell
-    // this person how a turn went if they leave the canvas while it is working.
-    const deviceId = pushDeviceId();
-    space.enter({ name: identity.name, color: identity.color, kind: 'user', ...(deviceId ? { deviceId } : {}) }).catch((error) => {
+    space.enter({ name: identity.name, color: identity.color, kind: 'user' }).catch((error) => {
       console.error('[space] enter failed', error);
     });
     return () => {
@@ -86,19 +83,18 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
   }, [activeAgentId, activeAgent, canvas.ready, firstPrompts]);
 
   const push = usePushNotifications(setNotice);
-  // Turning notifications on or off changes how this browser can be reached, for everyone to see.
-  useEffect(() => {
-    if (!space || (push.state !== 'on' && push.state !== 'off')) return;
-    const deviceId = push.state === 'on' ? pushDeviceId() : undefined;
-    // Fails before the space has been entered, and entering sends the same profile anyway.
-    space.updateProfileData({ name: identity.name, color: identity.color, kind: 'user', ...(deviceId ? { deviceId } : {}) }).catch(() => undefined);
-  }, [space, identity, push.state]);
-  // The device id is also kept on the canvas, where it outlasts this tab: an agent that finishes a
-  // turn after this person has gone finds it there, even if they never asked it for anything.
+  // The bell is kept on the canvas: this browser's device id, under this person's client id, while
+  // it is on, and nothing while it is off. An agent reads it there when it finishes a turn, so the
+  // bell as it stands at that moment decides whether this person is notified. The key outlasts the
+  // tab, which is how an agent reaches someone who has gone.
   const { setDevice, ready: canvasReady } = canvas;
+  const lastDevice = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!canvasReady || (push.state !== 'on' && push.state !== 'off')) return;
-    setDevice(identity.clientId, push.state === 'on' ? pushDeviceId() : undefined);
+    const deviceId = push.state === 'on' ? pushDeviceId() : undefined;
+    // Turning the bell off turns it off for every identity this browser has had on this canvas.
+    setDevice(identity.clientId, deviceId, lastDevice.current);
+    lastDevice.current = deviceId;
   }, [canvasReady, setDevice, identity.clientId, push.state]);
   const target: PromptTarget = selectedIds.length > 0 ? { type: 'shapes', shapeIds: selectedIds } : { type: 'canvas' };
 

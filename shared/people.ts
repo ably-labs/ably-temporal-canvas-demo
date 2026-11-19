@@ -4,24 +4,18 @@
  */
 import type { PromptUser } from './protocol.js';
 
-/** Someone who has asked an agent for something. */
+/** Someone who has asked an agent for something, or who was on the canvas while it worked. */
 export interface Person {
   clientId: string;
   name: string;
-  /** The device their browser registered for push notifications, if they turned them on. */
-  deviceId?: string;
 }
 
 export const MAX_PEOPLE = 20;
 export const MAX_NOTIFICATION_LENGTH = 200;
 
-/**
- * Adds someone to the people an agent has worked for, or brings what it knows about them up to
- * date, most recent last. Their latest request says how to reach them: one that comes without a
- * device means they have turned notifications off.
- */
+/** Adds someone to the people an agent has worked for, or brings their name up to date, most recent last. */
 export function rememberPerson(people: readonly Person[], user: PromptUser): Person[] {
-  const person: Person = { clientId: user.clientId, name: user.name, ...(user.deviceId ? { deviceId: user.deviceId } : {}) };
+  const person: Person = { clientId: user.clientId, name: user.name };
   return [...people.filter((other) => other.clientId !== user.clientId), person].slice(-MAX_PEOPLE);
 }
 
@@ -36,9 +30,11 @@ export function findPerson(people: readonly Person[], name: string): Person | un
 export const DEVICE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
 /**
- * A browser with notifications on keeps its device id on the canvas, under a key with its client
- * id. It stays there after the person has left, so an agent can reach them whenever it finishes a
- * turn, whether or not they ever asked it for anything while notifications were on.
+ * The bell in the app is the one switch for notifications, and the canvas is where it is kept. A
+ * browser with the bell on keeps its device id on the canvas, under a key with its client id, and
+ * takes it off when the bell is turned off. An agent reads it at the moment it is about to notify
+ * someone, and from nowhere else: no key means no notification. The key stays after the person
+ * has left, so an agent can reach them whenever it finishes a turn.
  */
 export const DEVICE_KEY_PREFIX = 'device_';
 
@@ -58,9 +54,8 @@ export function parseDevices(root: unknown): Record<string, string> {
 
 /**
  * Who is told how a turn went: everyone the agent has worked for, and everyone who was on the
- * canvas when the turn began, who is not on the canvas now and can be reached. The device comes
- * from the canvas first, which is kept up to date, and then from what the person's browser last
- * said of itself.
+ * canvas when the turn began, who has the bell on and is not on the canvas now. Someone whose
+ * browser is on the canvas in another tab, as another person, is on the canvas too.
  */
 export function peopleToNotify(input: {
   /** The people the agent has worked for. */
@@ -69,20 +64,20 @@ export function peopleToNotify(input: {
   atStart: readonly Person[];
   /** Who is on the canvas now. */
   present: readonly Person[];
+  /** The device of each person with the bell on, by client id. */
   devices: Readonly<Record<string, string>>;
 }): Array<Person & { deviceId: string }> {
   const candidates = new Map<string, Person>();
-  // Later entries win, so what presence said at the start of this turn replaces an older request.
-  for (const person of [...input.known, ...input.atStart]) {
-    candidates.set(person.clientId, { ...candidates.get(person.clientId), ...person });
-  }
-  const reachable: Array<Person & { deviceId: string }> = [];
+  for (const person of [...input.known, ...input.atStart]) candidates.set(person.clientId, person);
+  const devicesHere = new Set(input.present.map((member) => input.devices[member.clientId]).filter(Boolean));
+  const away: Array<Person & { deviceId: string }> = [];
   for (const person of candidates.values()) {
-    if (input.present.some((other) => other.clientId === person.clientId)) continue;
-    const deviceId = input.devices[person.clientId] ?? person.deviceId;
-    if (deviceId) reachable.push({ ...person, deviceId });
+    const deviceId = input.devices[person.clientId];
+    if (!deviceId || devicesHere.has(deviceId)) continue;
+    if (input.present.some((member) => member.clientId === person.clientId)) continue;
+    away.push({ clientId: person.clientId, name: person.name, deviceId });
   }
-  return reachable;
+  return away;
 }
 
 /** The people who are not in the canvas's presence set, so cannot see what the agent does. */

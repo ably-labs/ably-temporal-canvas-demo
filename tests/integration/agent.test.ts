@@ -100,7 +100,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
    * With `lateJoiner`, a second client loads the stored conversation as soon as the first action
    * lands, and rewinds the channel to its serial, as a browser that opens mid-turn does.
    */
-  async function runPrompt(model: LanguageModel, text: string, options: { lateJoiner?: boolean; user?: PromptInput['user']; leavesMidTurn?: Required<PromptInput['user']>; devices?: Record<string, string>; onFirstAction?: (observed: Observed) => void } = {}) {
+  async function runPrompt(model: LanguageModel, text: string, options: { lateJoiner?: boolean; user?: PromptInput['user']; leavesMidTurn?: PromptInput['user']; devices?: Record<string, string>; onFirstAction?: (observed: Observed) => void } = {}) {
     const canvasId = `test-${randomUUID().slice(0, 8)}`;
     const workflowId = workflowIdForCanvas(canvasId);
     const channelName = channelNameFor(process.env.CHANNEL_NAMESPACE, workflowId);
@@ -137,13 +137,12 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       user: options.user ?? { clientId: 'user-test0001', name: 'Tess' },
     };
 
-    // Someone who is on the canvas when the turn begins, as a browser with notifications on is: in
-    // the presence set of the canvas's space, with its device id in its profile. They leave when
-    // the agent's first change lands.
+    // Someone who is on the canvas when the turn begins: in the presence set of the canvas's space.
+    // They leave when the agent's first change lands.
     const leaver = options.leavesMidTurn;
     const leaverClient = leaver ? createRealtimeClient({ key: ablyApiKey, clientId: leaver.clientId }) : undefined;
     const leaverPresence = leaverClient?.channels.get(spaceChannelNameFor(channelName)).presence;
-    await leaverPresence?.enter({ profileUpdate: { id: 'p1', current: { name: leaver!.name, deviceId: leaver!.deviceId } } });
+    await leaverPresence?.enter({ profileUpdate: { id: 'p1', current: { name: leaver!.name } } });
     void firstActionSeen.then(() => leaverPresence?.leave());
     void firstActionSeen.then(() => options.onFirstAction?.(observed));
 
@@ -589,6 +588,8 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     standsAt: { x: number; y: number } = { x: 600, y: 400 },
     /** Who gives the agent its job. */
     user: PromptInput['user'] = { clientId: 'user-test0001', name: 'Tess' },
+    /** What browsers with the bell on keep on the canvas: a device id for each client id. */
+    devices: Record<string, string> = {},
   ) {
     const canvasId = `test-${randomUUID().slice(0, 8)}`;
     const workflowId = workflowIdForCanvas(canvasId);
@@ -599,6 +600,9 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     const agent = { id: 'ag3nt001', name: 'Pixel', ...standsAt, color: '#8b5cf6' };
     const childId = agentWorkflowId(canvasId, agent.id);
 
+    for (const [clientId, deviceId] of Object.entries(devices)) {
+      await object.publish({ objectId: 'root', mapSet: { key: deviceKey(clientId), value: { string: deviceId } } });
+    }
     await object.publish({
       path: agentKey(agent.id),
       mapCreate: {
@@ -677,12 +681,14 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     { text: 'The square is drawn.' },
     { text: '{"watch": false, "goal": ""}' },
   ];
-  const tessWithDevice = { clientId: `user-${randomUUID().replace(/-/g, '').slice(0, 12)}`, name: 'Tess', deviceId: 'device-test-0001' };
+  // Tess has the bell on: her browser keeps its device on the canvas.
+  const tess = { clientId: `user-${randomUUID().replace(/-/g, '').slice(0, 12)}`, name: 'Tess' };
+  const tessDevices = { [tess.clientId]: 'device-test-0001' };
 
   it.skipIf(liveModel)('sends a push notification to someone who has left the canvas', async () => {
     const { model, calls } = scriptedModel(notifyScript());
     // Tess gives the agent its job, and is not in the canvas's presence set.
-    const setup = await canvasWithAgent(model, 'Draw a red square and tell me when it is done.', [], undefined, tessWithDevice);
+    const setup = await canvasWithAgent(model, 'Draw a red square and tell me when it is done.', [], undefined, tess, tessDevices);
     try {
       await setup.turnsDone(1);
       const state = (await setup.childState())!;
@@ -697,7 +703,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       // The agent was told that Tess cannot see what it does.
       expect(JSON.stringify(calls()[1].prompt)).toContain('not on the canvas right now: Tess');
       // How to reach her browser stays with the agent, out of the chat everyone reads.
-      expect(turn.user).toEqual({ clientId: tessWithDevice.clientId, name: 'Tess' });
+      expect(turn.user).toEqual(tess);
       // The model is told the outcome.
       expect(JSON.stringify(calls()[2].prompt)).toContain('Notified Tess');
     } finally {
@@ -713,7 +719,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       { text: '{"watch": false, "goal": ""}' },
     ]);
     // Tess gives the agent its job, and is not in the canvas's presence set. The agent never calls notify_person.
-    const setup = await canvasWithAgent(model, 'Draw a red square.', [], undefined, tessWithDevice);
+    const setup = await canvasWithAgent(model, 'Draw a red square.', [], undefined, tess, tessDevices);
     try {
       await setup.turnsDone(1);
       const turn = (await setup.childState())!.conversation.turns[0];
@@ -729,13 +735,52 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     }
   });
 
+  it.skipIf(liveModel)('goes by the bell as it stands when a turn ends', async () => {
+    const { model } = scriptedModel([
+      { text: 'The canvas is empty.' },
+      { text: 'Drawing it. ', toolCalls: [{ toolName: 'create_shape', input: { kind: 'rectangle', x: 100, y: 100, width: 100, height: 100, color: RED } }] },
+      { text: 'The square is drawn.' },
+      { text: '{"watch": false, "goal": ""}' },
+      { text: 'Nothing more to do.' },
+      { text: '{"watch": false, "goal": ""}' },
+      { text: 'Still nothing to do.' },
+      { text: '{"watch": false, "goal": ""}' },
+    ]);
+    const setup = await canvasWithAgent(model, 'Draw a red square.', [], undefined, tess, tessDevices);
+    const ask = (text: string) =>
+      env.client.workflow
+        .getHandle(agentWorkflowId(setup.canvasId, 'ag3nt001'))
+        .signal('prompt', { id: randomUUID(), text, target: { type: 'canvas' }, user: tess } satisfies PromptInput);
+    const notified = async (turn: number) =>
+      (await setup.childState())!.conversation.turns[turn].actions.filter((action) => action.tool === 'notify_person').map((action) => action.summary);
+    try {
+      // The bell is on, and Tess is not on the canvas.
+      await setup.turnsDone(1);
+      expect(await notified(0)).toEqual(['Notified Tess: The square is drawn.']);
+
+      // She turns the bell off: her browser takes its device off the canvas.
+      await setup.object.publish({ objectId: 'root', mapRemove: { key: deviceKey(tess.clientId) } });
+      await ask('Anything else?');
+      await setup.turnsDone(2);
+      expect(await notified(1)).toEqual([]);
+
+      // And on again.
+      await setup.object.publish({ objectId: 'root', mapSet: { key: deviceKey(tess.clientId), value: { string: 'device-test-0001' } } });
+      await ask('And now?');
+      await setup.turnsDone(3);
+      expect(await notified(2)).toEqual(['Notified Tess: Still nothing to do.']);
+    } finally {
+      await setup.stop();
+    }
+  });
+
   it.skipIf(liveModel)('has the canvas\'s own agent tell someone who has left how their request went', async () => {
     const { model } = scriptedModel([
       { text: 'Making it red. ', toolCalls: [{ toolName: 'update_shape', input: { id: seedShape.id, color: RED } }] },
       { text: 'The rectangle is red.' },
     ]);
     // Tess asks, and is not in the canvas's presence set.
-    const { stored, observed } = await runPrompt(model, 'Make this red', { user: { clientId: 'user-test0002', name: 'Tess', deviceId: 'device-test-0002' } });
+    const { stored, observed } = await runPrompt(model, 'Make this red', { user: { clientId: 'user-test0002', name: 'Tess' }, devices: { 'user-test0002': 'device-test-0002' } });
     expect(stored.turns[0].actions.map((action) => [action.tool, action.ok, action.summary])).toEqual([
       ['update_shape', true, expect.any(String)],
       ['notify_person', true, 'Notified Tess: The rectangle is red.'],
@@ -769,9 +814,9 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       ],
       { chunkDelayInMs: 200 },
     );
-    // Ravi did not ask for anything: he was only on the canvas. Tess asked, and has no device.
-    const ravi = { clientId: `user-${randomUUID().replace(/-/g, '').slice(0, 12)}`, name: 'Ravi', deviceId: 'device-test-0003' };
-    const { stored } = await runPrompt(model, 'Make this red', { leavesMidTurn: ravi });
+    // Ravi did not ask for anything: he was only on the canvas, with the bell on. Tess asked, with it off.
+    const ravi = { clientId: `user-${randomUUID().replace(/-/g, '').slice(0, 12)}`, name: 'Ravi' };
+    const { stored } = await runPrompt(model, 'Make this red', { leavesMidTurn: ravi, devices: { [ravi.clientId]: 'device-test-0003' } });
     expect(stored.turns[0].actions.map((action) => [action.tool, action.summary])).toEqual([
       ['update_shape', expect.any(String)],
       ['notify_person', 'Notified Ravi: The rectangle is now red, as asked, and nothing else on the canvas has been changed at all.'],
@@ -784,7 +829,8 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       'Draw one red square near you. I am closing the canvas now, so let me know when it is done.',
       [],
       undefined,
-      tessWithDevice,
+      tess,
+      tessDevices,
     );
     try {
       await setup.turnsDone(1);
@@ -808,10 +854,10 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       { text: '{"watch": false, "goal": ""}' },
     ]);
     // Tess is in the canvas's space, as her browser would be with the canvas open.
-    const tess = createRealtimeClient({ key: ablyApiKey, clientId: tessWithDevice.clientId });
-    const setup = await canvasWithAgent(model, 'Draw a red square and tell me when it is done.', [], undefined, tessWithDevice);
+    const tessBrowser = createRealtimeClient({ key: ablyApiKey, clientId: tess.clientId });
+    const setup = await canvasWithAgent(model, 'Draw a red square and tell me when it is done.', [], undefined, tess, tessDevices);
     try {
-      await tess.channels
+      await tessBrowser.channels
         .get(`${setup.canvasChannelName}::$space`)
         .presence.enter({ profileUpdate: { id: randomUUID(), current: { name: 'Tess' } } });
       await setup.turnsDone(1);
@@ -833,7 +879,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       expect(system).toContain('People on the canvas right now: Tess');
       expect(system).toContain('not on the canvas right now: Omar');
     } finally {
-      tess.close();
+      tessBrowser.close();
       await setup.stop();
     }
   });

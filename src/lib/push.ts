@@ -30,10 +30,9 @@ export function pushSupported(): boolean {
   return typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 }
 
-/** Who a request to an agent is from, with how to reach them once they have left the canvas. */
+/** Who a request to an agent is from. */
 export function promptUser(identity: Identity): PromptUser {
-  const deviceId = pushDeviceId();
-  return { clientId: identity.clientId, name: identity.name, ...(deviceId ? { deviceId } : {}) };
+  return { clientId: identity.clientId, name: identity.name };
 }
 
 /**
