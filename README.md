@@ -199,7 +199,9 @@ the canvas has a `notify_person` tool, which takes a name and a short message.
    words. The person who asked counts as there at the start. A browser with notifications on puts
    its device id in its Spaces profile, so someone who was only watching can be reached too.
 6. **The service worker shows it.** It shows the notification, and on a press opens
-   `/?canvas=<id>&agent=<id>`, which opens that agent's chat.
+   `/?canvas=<id>&agent=<id>&user=<client id>`, which opens that agent's chat. The `user` parameter
+   is the client id of the person notified: the new tab takes that identity, with the name and
+   colour the browser remembers for it, and then removes the parameter from the address.
 
 A notification is addressed to a device and not to a client id, because this demo has no login: each
 tab picks its own client id, while a browser has one device registration. With real accounts, give a

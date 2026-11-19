@@ -40,15 +40,15 @@ describe('the people an agent has worked for', () => {
 
 describe('a notification from an agent', () => {
   it('says who it is from and where, and carries what the service worker needs to open the chat', () => {
-    const payload = buildNotification({ agentName: 'Pixel', canvasId: 'main', agentId: 'ag3nt001', message: ' The house is drawn. ', tag: 'call-1' });
+    const payload = buildNotification({ agentName: 'Pixel', canvasId: 'main', agentId: 'ag3nt001', clientId: 'user-tess', message: ' The house is drawn. ', tag: 'call-1' });
     expect(payload).toEqual({
       notification: { title: 'Pixel · main', body: 'The house is drawn.' },
-      data: { canvas: 'main', agent: 'ag3nt001', tag: 'call-1' },
+      data: { canvas: 'main', agent: 'ag3nt001', user: 'user-tess', tag: 'call-1' },
     });
   });
 
   it('cuts a long message short', () => {
-    const payload = buildNotification({ agentName: 'Pixel', canvasId: 'main', agentId: 'ag3nt001', message: 'x'.repeat(500), tag: 't' });
+    const payload = buildNotification({ agentName: 'Pixel', canvasId: 'main', agentId: 'ag3nt001', clientId: 'user-tess', message: 'x'.repeat(500), tag: 't' });
     expect(payload.notification.body).toHaveLength(200);
   });
 });

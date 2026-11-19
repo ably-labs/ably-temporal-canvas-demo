@@ -6,9 +6,9 @@
  */
 import { createHttpClient } from '@ably/pubsub-server';
 import { channelNameFor } from '../shared/config.js';
+import { CLIENT_ID } from '../shared/people.js';
 import { channelTemplate, requireEnv } from '../server/env.js';
 
-const CLIENT_ID = /^user-[a-z0-9]{6,32}$/;
 
 export async function GET(request: Request): Promise<Response> {
   const clientId = new URL(request.url).searchParams.get('clientId') ?? '';

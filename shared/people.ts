@@ -37,22 +37,35 @@ export function peopleAway(people: readonly Person[], presentClientIds: readonly
   return people.filter((person) => !presentClientIds.includes(person.clientId));
 }
 
+/** The client ids the browsers of this demo pick for themselves. */
+export const CLIENT_ID = /^user-[a-z0-9]{6,32}$/;
+
 export interface NotificationData {
   /** The canvas to open when the notification is pressed. */
   canvas: string;
   /** The agent whose chat to open. */
   agent: string;
+  /** The client id of the person notified, so that the link brings them back as themselves. */
+  user: string;
   /** One per notification: the same one sent twice replaces itself on the device. */
   tag: string;
 }
 
 /** The push payload for a notification from an agent, in the form Ably's push API takes. */
-export function buildNotification(input: { agentName: string; canvasId: string; agentId: string; message: string; tag: string }): {
+export function buildNotification(input: {
+  agentName: string;
+  canvasId: string;
+  agentId: string;
+  /** The client id of the person the notification is for. */
+  clientId: string;
+  message: string;
+  tag: string;
+}): {
   notification: { title: string; body: string };
   data: NotificationData;
 } {
   return {
     notification: { title: `${input.agentName} · ${input.canvasId}`, body: input.message.trim().slice(0, MAX_NOTIFICATION_LENGTH) },
-    data: { canvas: input.canvasId, agent: input.agentId, tag: input.tag },
+    data: { canvas: input.canvasId, agent: input.agentId, user: input.clientId, tag: input.tag },
   };
 }

@@ -1123,7 +1123,7 @@ async function sendNotification(
     // A retried publish sends the notification again. The tag makes the second replace the first.
     await ably.push.admin.publish(
       { deviceId: person.deviceId! },
-      buildNotification({ agentName, canvasId: people.canvasId, agentId: people.agentId, message, tag }),
+      buildNotification({ agentName, canvasId: people.canvasId, agentId: people.agentId, clientId: person.clientId, message, tag }),
     );
     return { ok: true, summary: `Notified ${person.name}: ${message}` };
   } catch (error) {
