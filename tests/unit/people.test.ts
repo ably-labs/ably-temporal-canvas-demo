@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildSystemPrompt } from '../../shared/agent-prompt';
-import { buildNotification, findPerson, MAX_PEOPLE, peopleAway, type Person, rememberPerson } from '../../shared/people';
+import { buildNotification, deviceKey, findPerson, MAX_PEOPLE, parseDevices, peopleAway, peopleToNotify, type Person, rememberPerson } from '../../shared/people';
 import { validatePrompt } from '../../shared/protocol';
 
 const tess: Person = { clientId: 'user-tess', name: 'Tess', deviceId: 'device-0001' };
@@ -35,6 +35,41 @@ describe('the people an agent has worked for', () => {
   it('counts as away the people who are not in presence', () => {
     expect(peopleAway([tess, omar], ['user-omar', 'user-else'])).toEqual([tess]);
     expect(peopleAway([tess, omar], [])).toEqual([tess, omar]);
+  });
+});
+
+describe('who is told how a turn went', () => {
+  const ravi: Person = { clientId: 'user-ravi', name: 'Ravi', deviceId: 'device-0003' };
+
+  it('reads the devices that browsers keep on the canvas, and nothing else', () => {
+    const root = { [deviceKey('user-tess')]: 'device-0001', [deviceKey('user-omar')]: 'no', [deviceKey('user-ravi')]: 7, shape_a1: {}, background: '#ffffff' };
+    expect(parseDevices(root)).toEqual({ 'user-tess': 'device-0001' });
+    expect(parseDevices(undefined)).toEqual({});
+  });
+
+  it('tells everyone the agent has worked for who is away, whoever began the turn', () => {
+    // Nobody was on the canvas when the turn began: the agent acted on a change by itself.
+    expect(peopleToNotify({ known: [tess, omar], atStart: [], present: [], devices: {} })).toEqual([tess]);
+  });
+
+  it('tells nobody who is on the canvas', () => {
+    expect(peopleToNotify({ known: [tess], atStart: [tess, ravi], present: [tess, ravi], devices: {} })).toEqual([]);
+  });
+
+  it('tells someone who was only watching when the turn began, and has left', () => {
+    expect(peopleToNotify({ known: [], atStart: [ravi], present: [], devices: {} })).toEqual([ravi]);
+  });
+
+  it('reaches someone through the device on the canvas, which is newer than their last request', () => {
+    const devices = { [omar.clientId]: 'device-0002', [tess.clientId]: 'device-0009' };
+    expect(peopleToNotify({ known: [tess, omar], atStart: [], present: [], devices })).toEqual([
+      { ...tess, deviceId: 'device-0009' },
+      { ...omar, deviceId: 'device-0002' },
+    ]);
+  });
+
+  it('tells each person once', () => {
+    expect(peopleToNotify({ known: [tess], atStart: [{ clientId: tess.clientId, name: 'Tess' }], present: [], devices: {} })).toEqual([tess]);
   });
 });
 

@@ -87,7 +87,17 @@ import {
   TURN_MESSAGE_NAME,
 } from '../shared/config.js';
 import { newerSerial, replyText, snapshotConversation, trimTurns } from '../shared/conversation.js';
-import { buildNotification, findPerson, MAX_NOTIFICATION_LENGTH, peopleAway, type Person, rememberPerson } from '../shared/people.js';
+import {
+  buildNotification,
+  DEVICE_ID,
+  findPerson,
+  MAX_NOTIFICATION_LENGTH,
+  parseDevices,
+  peopleAway,
+  peopleToNotify,
+  type Person,
+  rememberPerson,
+} from '../shared/people.js';
 import {
   type ActionEvent,
   CANVAS_OBSERVER,
@@ -106,7 +116,6 @@ const REMEMBER_TOOL = 'remember';
 /** The tool an agent sends a push notification with. It matches `NOTIFY_TOOL` in `tools.ts`. */
 const NOTIFY_TOOL = 'notify_person';
 const MAX_NOTES_LENGTH = 800;
-const DEVICE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 /** Said to an agent before its last step for a request, which has no tools. */
 const LAST_STEP_NOTE =
   'You have used all the steps you have for this request, so you cannot call tools again. Say in one or two sentences what you did, and what is left to do, if anything.';
@@ -699,6 +708,34 @@ async function runTurn(
     conversation.serial = newerSerial(conversation.serial, serial);
   };
   let step = 0;
+  // Who is on the canvas as the turn begins.
+  const atStart: Person[] = [];
+
+  /**
+   * Tells everyone who cannot see how the turn went: the people the agent has worked for, and
+   * anyone who was on the canvas when the turn began, who are not on the canvas now. They are
+   * reached through the device their browser keeps on the canvas while its notifications are on.
+   * This is done here, and not left to the model, so that it happens at the end of every turn,
+   * whoever or whatever started it. Someone the agent has already notified during the turn is not
+   * told twice.
+   */
+  const tellThoseAway = async (message: string): Promise<void> => {
+    if (!context.people) return;
+    const nowPresent = await listPresent(canvasChannelName);
+    // If presence cannot be read, nobody is notified: there is no telling who is away.
+    if (!nowPresent) return;
+    const devices = await readDevices(canvasChannelName);
+    const away = peopleToNotify({ known: context.people.list(), atStart, present: nowPresent, devices });
+    for (const member of away) {
+      if (turn.actions.some((action) => action.tool === NOTIFY_TOOL && action.ok && action.summary.startsWith(`Notified ${member.name}:`))) continue;
+      const toolCallId = `told-${turnId}-${member.clientId}`;
+      const outcome = await sendNotification(context.people, context.identity.name, member, message.slice(0, MAX_NOTIFICATION_LENGTH), toolCallId);
+      const action: ActionEvent = { turnId, toolCallId, tool: NOTIFY_TOOL, ...outcome };
+      const actionSerial = await publishStatus<ActionEvent>(chatChannelName, ACTION_MESSAGE_NAME, action);
+      turn.actions.push(action);
+      persistedUpTo(actionSerial);
+    }
+  };
 
   try {
     persistedUpTo(await publishStatus<TurnEvent>(chatChannelName, TURN_MESSAGE_NAME, { turnId, status: 'started' }));
@@ -709,9 +746,9 @@ async function runTurn(
     let canvas = parseCanvas(await canvasChannel.object.get());
     turnResult.canvasAtStart = canvas;
     const present = (await listPresent(canvasChannelName)) ?? [];
-    // Who is on the canvas as the turn begins. The person who asked counts as there, even if they
-    // closed the canvas the moment they had asked.
-    const atStart: Person[] = [...present];
+    // The person who asked counts as on the canvas as the turn begins, even if they closed it the
+    // moment they had asked.
+    atStart.push(...present);
     if (!prompt.trigger && !atStart.some((member) => member.clientId === prompt.user.clientId)) atStart.push({ ...prompt.user });
     const collaborators = [...new Set(present.map((member) => member.name))].sort();
     const away = peopleAway(context.people?.list() ?? [], present.map((member) => member.clientId)).map((person) => person.name);
@@ -898,29 +935,8 @@ async function runTurn(
       messages.push({ role: 'user', content: [buildCanvasUpdate(canvas, applied), whoIsHere].filter(Boolean).join('\n') });
     }
 
-    // Anyone who was on the canvas when the turn began, and is not now, is told how it went, in
-    // the agent's own closing words: they saw it start, and cannot see how it ended. This is done
-    // here, and not left to the model, so that it happens at the end of every turn. Someone the
-    // agent has already notified during the turn is not told twice.
-    if (context.people) {
-      const nowPresent = await listPresent(canvasChannelName);
-      // If presence cannot be read, nobody is notified: there is no telling who has left.
-      const left = nowPresent ? atStart.filter((member) => !nowPresent.some((other) => other.clientId === member.clientId)) : [];
-      const said = turn.replies.filter(Boolean).at(-1);
-      const message = (said ?? `${context.identity.name} has finished a turn on the canvas.`).slice(0, MAX_NOTIFICATION_LENGTH);
-      for (const member of left) {
-        // How to reach them: what their browser put in presence, or what came with a request of theirs.
-        const deviceId = member.deviceId ?? context.people.list().find((known) => known.clientId === member.clientId)?.deviceId;
-        if (!deviceId) continue;
-        if (turn.actions.some((action) => action.tool === NOTIFY_TOOL && action.ok && action.summary.startsWith(`Notified ${member.name}:`))) continue;
-        const toolCallId = `told-${turnId}-${member.clientId}`;
-        const outcome = await sendNotification(context.people, context.identity.name, { ...member, deviceId }, message, toolCallId);
-        const action: ActionEvent = { turnId, toolCallId, tool: NOTIFY_TOOL, ...outcome };
-        const actionSerial = await publishStatus<ActionEvent>(chatChannelName, ACTION_MESSAGE_NAME, action);
-        turn.actions.push(action);
-        persistedUpTo(actionSerial);
-      }
-    }
+    // The agent's own closing words are what those who are away are told.
+    await tellThoseAway(turn.replies.filter(Boolean).at(-1) ?? `${context.identity.name} has finished a turn on the canvas.`);
 
     const completedSerial = await publishStatus<TurnEvent>(chatChannelName, TURN_MESSAGE_NAME, { turnId, status: 'completed' });
     turn.status = 'completed';
@@ -941,6 +957,12 @@ async function runTurn(
       turn.error = message;
       persistedUpTo(failedSerial);
       await updateActor(context, { status: 'idle', statusText: isCancellation(error) ? '' : 'Something went wrong' });
+      // Those who are away are told of a turn that failed too. A turn that was stopped is not news.
+      if (!isCancellation(error)) {
+        await tellThoseAway(`${context.identity.name} could not finish: ${message}`).catch((notifyError) =>
+          log.warn('Could not tell those away that the turn failed', { error: describeError(notifyError) }),
+        );
+      }
     });
     if (isCancellation(error)) throw error;
     log.error('Turn failed', { turnId, error: message });
@@ -1105,10 +1127,25 @@ async function notifyPerson(
   if (present?.some((member) => member.clientId === person.clientId)) {
     return { ok: true, summary: `${person.name} is on the canvas, so no notification was sent` };
   }
-  if (!person.deviceId) {
+  const deviceId = (await readDevices(canvasChannelName))[person.clientId] ?? person.deviceId;
+  if (!deviceId) {
     return { ok: false, summary: `${person.name} has left the canvas and has not turned on notifications, so they could not be told.` };
   }
-  return sendNotification(people, agentName, person, message, call.toolCallId);
+  return sendNotification(people, agentName, { ...person, deviceId }, message, call.toolCallId);
+}
+
+/**
+ * The device of each person with notifications on, as their browsers keep them on the canvas.
+ * Empty when the canvas could not be read: an agent then goes by what it already knows.
+ */
+async function readDevices(canvasChannelName: string): Promise<Record<string, string>> {
+  try {
+    return parseDevices(await ably.channels.get(canvasChannelName).object.get());
+  } catch (error) {
+    if (isCancellation(error)) throw error;
+    log.warn('Could not read the devices on the canvas', { error: describeError(error) });
+    return {};
+  }
 }
 
 /** Publishes a push notification to a person's browser through the Ably Temporal plugin. */

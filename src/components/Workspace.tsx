@@ -93,6 +93,13 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
     // Fails before the space has been entered, and entering sends the same profile anyway.
     space.updateProfileData({ name: identity.name, color: identity.color, kind: 'user', ...(deviceId ? { deviceId } : {}) }).catch(() => undefined);
   }, [space, identity, push.state]);
+  // The device id is also kept on the canvas, where it outlasts this tab: an agent that finishes a
+  // turn after this person has gone finds it there, even if they never asked it for anything.
+  const { setDevice, ready: canvasReady } = canvas;
+  useEffect(() => {
+    if (!canvasReady || (push.state !== 'on' && push.state !== 'off')) return;
+    setDevice(identity.clientId, push.state === 'on' ? pushDeviceId() : undefined);
+  }, [canvasReady, setDevice, identity.clientId, push.state]);
   const target: PromptTarget = selectedIds.length > 0 ? { type: 'shapes', shapeIds: selectedIds } : { type: 'canvas' };
 
   const askCanvasAgent = async (text: string) => {

@@ -4,6 +4,7 @@
  */
 
 import { isAgentModel } from './models.js';
+import { DEVICE_ID } from './people.js';
 
 /** What the user pointed at when they asked the agent for something. */
 export type PromptTarget =
@@ -140,7 +141,6 @@ export interface StreamHeaders {
 }
 
 export const MAX_PROMPT_LENGTH = 1000;
-const DEVICE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
 export function validatePrompt(value: unknown): PromptInput {
   const prompt = value as Partial<PromptInput> | undefined;

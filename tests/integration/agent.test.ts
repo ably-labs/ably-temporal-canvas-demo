@@ -3,6 +3,7 @@
  * Only the model is scripted, so the run is deterministic. `pnpm test:live` swaps in the real
  * model through the AI Gateway.
  */
+import { deviceKey } from '../../shared/people';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { TestWorkflowEnvironment } from '@temporalio/testing';
@@ -99,7 +100,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
    * With `lateJoiner`, a second client loads the stored conversation as soon as the first action
    * lands, and rewinds the channel to its serial, as a browser that opens mid-turn does.
    */
-  async function runPrompt(model: LanguageModel, text: string, options: { lateJoiner?: boolean; user?: PromptInput['user']; leavesMidTurn?: Required<PromptInput['user']>; onFirstAction?: (observed: Observed) => void } = {}) {
+  async function runPrompt(model: LanguageModel, text: string, options: { lateJoiner?: boolean; user?: PromptInput['user']; leavesMidTurn?: Required<PromptInput['user']>; devices?: Record<string, string>; onFirstAction?: (observed: Observed) => void } = {}) {
     const canvasId = `test-${randomUUID().slice(0, 8)}`;
     const workflowId = workflowIdForCanvas(canvasId);
     const channelName = channelNameFor(process.env.CHANNEL_NAMESPACE, workflowId);
@@ -110,6 +111,11 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       path: shapeKey(seedShape.id),
       mapCreate: { semantics: 'lww', entries: shapeEntries(seedShape) },
     });
+
+    // What a browser with notifications on keeps on the canvas: its device id, under its client id.
+    for (const [clientId, deviceId] of Object.entries(options.devices ?? {})) {
+      await object.publish({ objectId: 'root', mapSet: { key: deviceKey(clientId), value: { string: deviceId } } });
+    }
 
     let firstAction: () => void = () => undefined;
     const firstActionSeen = new Promise<void>((resolve) => (firstAction = resolve));
@@ -737,6 +743,21 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     expect(observed.actions.map((action) => action.tool)).toContain('notify_person');
     // How to reach her browser stays out of the chat everyone reads.
     expect(stored.turns[0].user).toEqual({ clientId: 'user-test0002', name: 'Tess' });
+  });
+
+  it.skipIf(liveModel)('reaches someone who turned notifications on after they asked, through the device kept on the canvas', async () => {
+    const { model } = scriptedModel([
+      { text: 'Making it red. ', toolCalls: [{ toolName: 'update_shape', input: { id: seedShape.id, color: RED } }] },
+      { text: 'The rectangle is red.' },
+    ]);
+    // Tess asks with notifications off, so her request says nothing of a device. Her browser has
+    // put one on the canvas since, and she is not in the canvas's presence set.
+    const tess = { clientId: `user-${randomUUID().replace(/-/g, '').slice(0, 12)}`, name: 'Tess' };
+    const { stored } = await runPrompt(model, 'Make this red', { user: tess, devices: { [tess.clientId]: 'device-test-0004' } });
+    expect(stored.turns[0].actions.map((action) => [action.tool, action.ok, action.summary])).toEqual([
+      ['update_shape', true, expect.any(String)],
+      ['notify_person', true, 'Notified Tess: The rectangle is red.'],
+    ]);
   });
 
   it.skipIf(liveModel)('tells someone who was on the canvas when a turn began, and left during it, how it went', async () => {

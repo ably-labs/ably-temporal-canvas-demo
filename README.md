@@ -51,10 +51,10 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
   it has done, what it is waiting for. The notes are shown at the top of its chat, and it reads them
   every time it looks at the canvas again.
 - **Agents notify people who have left.** Press the bell in the header to turn notifications on for
-  your browser. An agent you have asked for something can then send you a push notification once
-  you have closed the canvas: when your job is done, when it needs something from you, or when the
-  canvas changes in a way that matters to what you asked. Pressing the notification opens the canvas
-  on that agent's chat. While you are on the canvas you get none: you can see what the agent does.
+  your browser. Every agent you have asked for something then sends you a push notification at the
+  end of each of its turns while you are away from the canvas, with its closing words. You do not
+  have to ask it to. Pressing the notification opens the canvas on that agent's chat. While you are
+  on the canvas you get none: you can see what the agent does.
 - **Agents answer each other.** An agent hears about every change to the shapes, whoever made it, so
   two agents can play a game against each other or pass work between them, for as long as it takes.
   Nothing stops two agents from undoing each other for ever: remove one if that happens.
@@ -182,7 +182,9 @@ the canvas has a `notify_person` tool, which takes a name and a short message.
 1. **The browser registers for push.** The bell in the header calls `client.push.activate()`. That
    registers `public/push-worker.js` as a service worker, asks for permission, and registers the
    browser with Ably as a device. The token from `/api/token` carries `push-subscribe` for this.
-   The browser keeps its device id, and sends it with every request it makes to an agent.
+   The browser keeps its device id. While notifications are on, it keeps the id on the canvas
+   too, in LiveObjects under `device_<client id>`, and takes it off when they are turned off. It
+   stays there after the tab has closed, so an agent can find it at any later time.
 2. **The agent's workflow remembers who asked.** For each person who has asked it for something it
    keeps their client id, their name and their device id. The device id stays in workflow state: the
    stored chat, which every browser loads, holds the name and client id only.
@@ -195,9 +197,12 @@ the canvas has a `notify_person` tool, which takes a name and a short message.
    are not, the workflow calls `push.admin.publish({ deviceId }, …)`. Both calls go through the
    Temporal plugin, so they are activities. The chat shows the outcome as an action.
 5. **The workflow makes sure.** At the end of every turn, of every agent, the workflow notifies
-   anyone who was on the canvas when the turn began and has left since, with the agent's closing
-   words. The person who asked counts as there at the start. A browser with notifications on puts
-   its device id in its Spaces profile, so someone who was only watching can be reached too.
+   everyone who is not on the canvas and is either someone the agent has worked for or someone who
+   was on the canvas when the turn began. It does not matter who or what began the turn: a turn the
+   agent starts by itself, because the canvas changed, is reported as well. The message is the
+   agent's closing words, or the error if the turn failed. The device comes from the canvas, and
+   failing that from the person's last request or their Spaces profile. Someone the model has
+   already notified in the turn is not told twice.
 6. **The service worker shows it.** It shows the notification, and on a press opens
    `/?canvas=<id>&agent=<id>&user=<client id>`, which opens that agent's chat. The `user` parameter
    is the client id of the person notified: the new tab takes that identity, with the name and

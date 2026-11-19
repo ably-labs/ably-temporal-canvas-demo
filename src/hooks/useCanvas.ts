@@ -2,7 +2,8 @@
  * The canvas state, read from and written to LiveObjects on the canvas channel.
  * Every collaborator and the agent write to the same objects, and Ably merges the writes.
  */
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
+import { deviceKey } from '../../shared/people';
 import { LiveMap, type LiveMapBatchContext, type LiveMapPathObject, type Value } from '@ably/pubsub-device/liveobjects';
 import { useObject } from '@ably/pubsub-device/liveobjects/react';
 import {
@@ -47,6 +48,8 @@ export interface CanvasApi {
   /** The model chosen for the canvas's own agent. Empty for the default. */
   canvasAgentModel: string;
   setCanvasAgentModel(model: string): void;
+  /** Keeps on the canvas the device a person can be notified on, or takes it off when there is none. */
+  setDevice(clientId: string, deviceId: string | undefined): void;
 }
 
 const report = (action: string) => (error: unknown) => console.error(`[canvas] ${action} failed`, error);
@@ -172,6 +175,19 @@ export function useCanvas(): CanvasApi {
     [object],
   );
 
+  const latestValue = useRef(value);
+  latestValue.current = value;
+  // Keeps on the canvas how to reach someone with notifications on, or takes it off again.
+  const setDevice = useCallback(
+    (clientId: string, deviceId: string | undefined) => {
+      if (!object) return;
+      const current = (latestValue.current as Record<string, unknown> | undefined)?.[deviceKey(clientId)];
+      if ((typeof current === 'string' ? current : undefined) === deviceId) return;
+      (deviceId ? object.set(deviceKey(clientId), deviceId) : object.remove(deviceKey(clientId))).catch(report('set device'));
+    },
+    [object],
+  );
+
   const stored = (value as Record<string, unknown> | undefined)?.[CANVAS_AGENT_MODEL_KEY];
 
   return {
@@ -179,6 +195,7 @@ export function useCanvas(): CanvasApi {
     setAgentModel,
     canvasAgentModel: typeof stored === 'string' ? stored : '',
     setCanvasAgentModel,
+    setDevice,
     addAgent,
     moveAgent,
     removeAgent,

@@ -32,6 +32,59 @@ export function findPerson(people: readonly Person[], name: string): Person | un
   return [...people].reverse().find((person) => normalise(person.name) === normalise(name));
 }
 
+/** The form of the id a browser has as a device registered for push notifications. */
+export const DEVICE_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
+/**
+ * A browser with notifications on keeps its device id on the canvas, under a key with its client
+ * id. It stays there after the person has left, so an agent can reach them whenever it finishes a
+ * turn, whether or not they ever asked it for anything while notifications were on.
+ */
+export const DEVICE_KEY_PREFIX = 'device_';
+
+export function deviceKey(clientId: string): string {
+  return `${DEVICE_KEY_PREFIX}${clientId}`;
+}
+
+/** The device of each person with notifications on, by client id, from the compact form of the channel object. */
+export function parseDevices(root: unknown): Record<string, string> {
+  const value = root && typeof root === 'object' ? (root as Record<string, unknown>) : {};
+  const devices: Record<string, string> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (key.startsWith(DEVICE_KEY_PREFIX) && typeof raw === 'string' && DEVICE_ID.test(raw)) devices[key.slice(DEVICE_KEY_PREFIX.length)] = raw;
+  }
+  return devices;
+}
+
+/**
+ * Who is told how a turn went: everyone the agent has worked for, and everyone who was on the
+ * canvas when the turn began, who is not on the canvas now and can be reached. The device comes
+ * from the canvas first, which is kept up to date, and then from what the person's browser last
+ * said of itself.
+ */
+export function peopleToNotify(input: {
+  /** The people the agent has worked for. */
+  known: readonly Person[];
+  /** Who was on the canvas when the turn began. */
+  atStart: readonly Person[];
+  /** Who is on the canvas now. */
+  present: readonly Person[];
+  devices: Readonly<Record<string, string>>;
+}): Array<Person & { deviceId: string }> {
+  const candidates = new Map<string, Person>();
+  // Later entries win, so what presence said at the start of this turn replaces an older request.
+  for (const person of [...input.known, ...input.atStart]) {
+    candidates.set(person.clientId, { ...candidates.get(person.clientId), ...person });
+  }
+  const reachable: Array<Person & { deviceId: string }> = [];
+  for (const person of candidates.values()) {
+    if (input.present.some((other) => other.clientId === person.clientId)) continue;
+    const deviceId = input.devices[person.clientId] ?? person.deviceId;
+    if (deviceId) reachable.push({ ...person, deviceId });
+  }
+  return reachable;
+}
+
 /** The people who are not in the canvas's presence set, so cannot see what the agent does. */
 export function peopleAway(people: readonly Person[], presentClientIds: readonly string[]): Person[] {
   return people.filter((person) => !presentClientIds.includes(person.clientId));
