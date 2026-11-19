@@ -99,7 +99,7 @@ import {
   type TurnEvent,
 } from '../shared/protocol.js';
 import { type AgentSuggestion, buildSuggestionPrompt, parseSuggestions, SUGGESTION_MODEL } from '../shared/suggestions.js';
-import type { CanvasActivities, StepToolCall } from './activities.js';
+import type { CanvasActivities, StepToolCall, StreamStepResult } from './activities.js';
 
 /** The tool an agent keeps its notes with. It matches `REMEMBER_TOOL` in `tools.ts`, which a workflow cannot import. */
 const REMEMBER_TOOL = 'remember';
@@ -204,6 +204,11 @@ export const removeAgentSignal = defineSignal<[string]>('removeAgent');
 export const canvasChangedSignal = defineSignal('canvasChanged');
 /** Sets the model the workflow's agent uses, from its next model call on. */
 export const setModelSignal = defineSignal<[string]>('setModel');
+/**
+ * A tool call of the model step that is streaming. The step's activity sends it as soon as the
+ * model has finished writing the call, so the workflow applies it while the rest still streams.
+ */
+export const toolCallSignal = defineSignal<[ToolCallEvent]>('toolCall');
 export const stateQuery = defineQuery<CanvasWorkflowState | AgentWorkflowState>('state');
 /** The stored turns and the serial to rewind the chat channel to. The API serves it to browsers. */
 export const conversationQuery = defineQuery<StoredConversation>('conversation');
@@ -269,12 +274,17 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
   let completedTurns = 0;
   let model = input.model;
   let people = [...(input.people ?? [])];
+  /** Tool calls the step that is streaming has passed on, for the turn to apply. */
+  const incoming: ToolCallEvent[] = [];
 
   setHandler(promptSignal, (prompt) => {
     queue.push(prompt);
   });
   setHandler(setModelSignal, (modelId) => {
     model = modelId;
+  });
+  setHandler(toolCallSignal, (event) => {
+    incoming.push(event);
   });
 
   setHandler(addAgentSignal, async ({ agent, job }) => {
@@ -341,6 +351,7 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     chatChannelName: input.channelName,
     canvasChannelName: input.channelName,
     identity: { name: CANVAS_AGENT_NAME, embodied: false },
+    incoming,
     modelId: () => model,
     // The canvas's own agent has no tool to notify people with. But as with every agent, anyone
     // who leaves the canvas during one of its turns is told how the turn went.
@@ -415,6 +426,8 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
   let model = input.model;
   let notes = input.notes ?? '';
   let people = [...(input.people ?? [])];
+  /** Tool calls the step that is streaming has passed on, for the turn to apply. */
+  const incoming: ToolCallEvent[] = [];
   /** Whether the canvas has changed since the agent last looked. */
   const canvas = { changed: false };
 
@@ -423,6 +436,9 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
   });
   setHandler(setModelSignal, (modelId) => {
     model = modelId;
+  });
+  setHandler(toolCallSignal, (event) => {
+    incoming.push(event);
   });
   setHandler(canvasChangedSignal, () => {
     canvas.changed = true;
@@ -446,6 +462,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     canvasChannelName: input.canvasChannelName,
     identity: { name: input.name, embodied: true },
     actorKey: agentKey(input.agentId),
+    incoming,
     modelId: () => model,
     notes: {
       read: () => notes,
@@ -606,6 +623,8 @@ interface TurnContext {
   identity: AgentIdentity;
   /** The key of the agent's sprite on the canvas's channel object. The canvas's own agent has none. */
   actorKey?: string;
+  /** The tool calls the running step's activity has passed on. The workflow's signal handler adds to it. */
+  incoming: ToolCallEvent[];
   /** The model chosen for the agent, read at each model call, so a change takes effect mid-turn. */
   modelId(): string | undefined;
   /** The agent's notes to itself. Only agents on the canvas keep them. */
@@ -616,6 +635,16 @@ interface TurnContext {
    */
   people?: PeopleContext;
 }
+
+/** One tool call of a model step, passed on by the step's activity as soon as the model has finished writing it. */
+export interface ToolCallEvent {
+  turnId: string;
+  step: number;
+  call: StepToolCall;
+}
+
+/** What a tool call came to, as the model is told it. */
+type ToolResult = Extract<ModelMessage, { role: 'tool' }>['content'][number];
 
 interface PeopleContext {
   canvasId: string;
@@ -717,44 +746,34 @@ async function runTurn(
       // not end the request without a word.
       if (step === maxSteps - 1 && step > 0) messages.push({ role: 'user', content: LAST_STEP_NOTE });
       await updateActor(context, { status: 'thinking', statusText: step === 0 ? 'Thinking' : 'Checking the result' });
-      const result = await streamStep({
-        channelName: chatChannelName,
-        turnId,
-        step,
-        system,
-        messages,
-        allowTools: step < maxSteps - 1,
-        modelId: context.modelId(),
-        keepsNotes: context.notes !== undefined,
-      });
-      messages.push(...result.responseMessages);
-      turn.replies[step] = result.text.trim();
-      persistedUpTo(result.serial);
-
-      const pending = unansweredToolCalls(result.toolCalls, result.responseMessages);
-      if (pending.length === 0) {
-        if (result.toolCalls.length === 0) break;
-        // Every call was refused before it got here, because its input did not fit the tool. The
-        // refusals are in the conversation already, so the model can put its calls right.
-        continue;
-      }
-
-      const toolResults: Extract<ModelMessage, { role: 'tool' }>['content'] = [];
+      // The calls of this step are applied as they arrive, not when the step ends: the model goes
+      // on streaming the rest while the first shapes are already on the canvas.
       let applied = 0;
-      for (const call of pending) {
+      const results = new Map<string, { call: StepToolCall; result: ToolResult }>();
+      // An action that lands while the step is streaming is stored with the turn at once, but the
+      // serial a new client rewinds to is not moved past it yet. The step's text so far was sent
+      // before the action and is only stored when the step ends, so a client that rewound to the
+      // action would never get it. Rewinding to before the step gives it the whole step again,
+      // and it ignores the actions it already has.
+      const heldSerials: (string | undefined)[] = [];
+      let stepHasEnded = false;
+      const accountFor = (serial: string | undefined) => {
+        if (stepHasEnded) persistedUpTo(serial);
+        else heldSerials.push(serial);
+      };
+      const applyCall = async (call: StepToolCall): Promise<ToolResult> => {
         if (call.toolName === REMEMBER_TOOL && context.notes) {
           // The agent's notes to itself. They change nothing on the canvas, and are not an action in
           // its chat: they are kept here, and shown on its sprite for people to read.
           const text = String((call.input as { notes?: unknown } | null)?.notes ?? '').slice(0, MAX_NOTES_LENGTH);
           context.notes.write(text);
           await updateActor(context, { notes: text });
-          toolResults.push({
+          return {
             type: 'tool-result',
             toolCallId: call.toolCallId,
             toolName: call.toolName,
             output: { type: 'text', value: 'Saved. You will be given these notes the next time you look at the canvas.' },
-          });
-          continue;
+          };
         }
         if (call.toolName === NOTIFY_TOOL && context.people) {
           // A push notification to someone who has left the canvas. It changes no shape, but it is
@@ -764,14 +783,13 @@ async function runTurn(
           const action: ActionEvent = { turnId, toolCallId: call.toolCallId, tool: call.toolName, ...outcome };
           const actionSerial = await publishStatus<ActionEvent>(chatChannelName, ACTION_MESSAGE_NAME, action);
           turn.actions.push(action);
-          persistedUpTo(actionSerial);
-          toolResults.push({
+          accountFor(actionSerial);
+          return {
             type: 'tool-result',
             toolCallId: call.toolCallId,
             toolName: call.toolName,
             output: { type: outcome.ok ? 'text' : 'error-text', value: outcome.summary },
-          });
-          continue;
+          };
         }
         const plan = planToolCall(call, canvas, { newShapeId });
         await walkTo(context, targetShape(plan, canvas), describeActivity(call, plan, canvas));
@@ -790,17 +808,85 @@ async function runTurn(
         };
         const actionSerial = await publishStatus<ActionEvent>(chatChannelName, ACTION_MESSAGE_NAME, action);
         turn.actions.push(action);
-        persistedUpTo(actionSerial);
-        toolResults.push({
+        accountFor(actionSerial);
+        return {
           type: 'tool-result',
           toolCallId: call.toolCallId,
           toolName: call.toolName,
           output: outcome.ok
             ? { type: 'text', value: toolResultText(outcome.summary, plan, canvas) }
             : { type: 'error-text', value: outcome.summary },
-        });
+        };
+      };
+      /** The calls the activity has passed on for this step that have not been applied yet. */
+      const arrived = () => context.incoming.filter((event) => event.turnId === turnId && event.step === step && !results.has(event.call.toolCallId));
+      const applyArrived = async () => {
+        for (let next = arrived()[0]; next; next = arrived()[0]) results.set(next.call.toolCallId, { call: next.call, result: await applyCall(next.call) });
+      };
+
+      let result: StreamStepResult | undefined;
+      let failure: unknown;
+      let ended = false;
+      const stepIsStreaming = streamStep({
+        channelName: chatChannelName,
+        turnId,
+        step,
+        system,
+        messages,
+        allowTools: step < maxSteps - 1,
+        modelId: context.modelId(),
+        keepsNotes: context.notes !== undefined,
+      }).then(
+        (value) => {
+          result = value;
+        },
+        (error) => {
+          failure = error;
+        },
+      ).finally(() => {
+        ended = true;
+      });
+      while (!ended) {
+        await condition(() => ended || arrived().length > 0);
+        await applyArrived();
       }
-      messages.push({ role: 'tool', content: toolResults });
+      await stepIsStreaming;
+      await applyArrived();
+      context.incoming.length = 0;
+
+      stepHasEnded = true;
+      if (!result) {
+        // The step failed. With nothing applied, the turn fails, as it always did. With some calls
+        // applied, the changes are on the canvas and cannot be made again, so the step ends here
+        // with what it did: the model is shown those calls and their results, and goes on.
+        if (results.size === 0) throw failure;
+        log.warn('A step failed part of the way through. Going on with what it had done', { turnId, step, error: describeError(failure) });
+        persistedUpTo((await abortStep({ channelName: chatChannelName, turnId, step })).serial);
+        turn.replies[step] = '';
+        heldSerials.forEach(persistedUpTo);
+        messages.push({
+          role: 'assistant',
+          content: [...results.values()].map(({ call }) => ({ type: 'tool-call' as const, toolCallId: call.toolCallId, toolName: call.toolName, input: call.input })),
+        });
+        messages.push({ role: 'tool', content: [...results.values()].map((done) => done.result) });
+      } else {
+        const finished: StreamStepResult = result;
+        messages.push(...finished.responseMessages);
+        turn.replies[step] = finished.text.trim();
+        persistedUpTo(finished.serial);
+        heldSerials.forEach(persistedUpTo);
+
+        const pending = unansweredToolCalls(finished.toolCalls, finished.responseMessages);
+        if (pending.length === 0) {
+          if (finished.toolCalls.length === 0) break;
+          // Every call was refused before it got here, because its input did not fit the tool. The
+          // refusals are in the conversation already, so the model can put its calls right.
+          continue;
+        }
+        // Any call that was not passed on while the step streamed is applied now.
+        for (const call of pending) if (!results.has(call.toolCallId)) results.set(call.toolCallId, { call, result: await applyCall(call) });
+        messages.push({ role: 'tool', content: pending.map((call) => results.get(call.toolCallId)!.result) });
+      }
 
       // Read the canvas again, so the next step also sees what people changed in the meantime. It
       // follows the tool results, labelled as the state after the agent's own changes, so the model

@@ -4,7 +4,7 @@
  * The activities are a factory over their dependencies, which is Temporal's pattern for sharing
  * clients between activities. A test passes a fake pool or a mock model.
  */
-import { Context, getClient, sleep } from '@temporalio/activity';
+import { ApplicationFailure, Context, getClient, sleep } from '@temporalio/activity';
 import { type LanguageModel, type ModelMessage, streamText, toUIMessageStream, type UIMessage } from 'ai';
 import { vercelAdaptor } from '@ably/ai-transport/vercel';
 import type { RealtimeChannelPool } from '@ably/pubsub-server';
@@ -36,7 +36,7 @@ export interface ActivityDeps {
    * Signals a workflow. Defaults to the worker's own Temporal client, which an activity can reach.
    * A test can pass its own.
    */
-  signalWorkflow?(workflowId: string, signal: string): Promise<void>;
+  signalWorkflow?(workflowId: string, signal: string, ...args: unknown[]): Promise<void>;
 }
 
 /** How long a burst of edits has to pause before the agent is told the canvas has changed. */
@@ -122,6 +122,25 @@ export function createActivities({ pool, objectIds, resolveModel, watcher, signa
       const adaptor = vercelAdaptor(channel);
       const heartbeat = setInterval(() => context.heartbeat(), 1000);
 
+      // Each tool call is passed to the workflow the moment the model has finished writing it, so
+      // the workflow applies it while the rest of the step still streams. The calls go one after
+      // another, in the model's order. The worker's Temporal client is only within reach while the
+      // activity's own code runs, so it is taken now.
+      const workflowId = workflowExecution?.workflowId;
+      const temporal = signalWorkflow || !workflowId ? undefined : getClient();
+      const tellWorkflow =
+        signalWorkflow ?? (async (id: string, name: string, ...args: unknown[]) => void (await temporal!.workflow.getHandle(id).signal(name, ...args)));
+      let passedOn = 0;
+      let passing: Promise<void> = Promise.resolve();
+      const passOn = (call: StepToolCall) => {
+        if (!workflowId) return;
+        passedOn += 1;
+        passing = passing
+          .then(() => tellWorkflow(workflowId, 'toolCall', { turnId, step, call }))
+          // The workflow applies whatever was not passed on when the step ends, so this loses nothing.
+          .catch((error) => console.warn('[activities] could not pass a tool call on', error));
+      };
+
       try {
         // A retry ends whatever the failed attempt left open before it streams the step again.
         if (attempt > 1) await adaptor.send({ type: 'abort' }, { headers: { ...headers } });
@@ -135,13 +154,28 @@ export function createActivities({ pool, objectIds, resolveModel, watcher, signa
           abortSignal: signal,
         });
 
+        // The model's stream is read twice. One reading passes each tool call to the workflow the
+        // moment the model has finished writing it. The other publishes the stream to the channel,
+        // which is slower: the pipe waits for Ably to acknowledge several publishes for each
+        // call. Read apart, the slow one does not hold the tool calls back.
+        const [forWorkflow, forChannel] = result.stream.tee();
+        const readingCalls = (async () => {
+          for await (const part of forWorkflow as unknown as AsyncIterable<{ type: string; toolCallId?: string; toolName?: string; input?: unknown; invalid?: boolean }>) {
+            // A call whose input does not fit its tool is refused by the SDK, and is not passed on.
+            if (part.type === 'tool-call' && !part.invalid && part.toolCallId && part.toolName) {
+              passOn({ toolCallId: part.toolCallId, toolName: part.toolName, input: part.input });
+            }
+          }
+        })().catch(() => undefined);
         const chunks = toUIMessageStream({
-          stream: result.stream,
+          stream: forChannel as typeof result.stream,
           generateMessageId: () => stepMessageId(turnId, step),
           // The default hides the cause. This text only reaches the worker's logs and Temporal.
           onError: (error) => (error instanceof Error ? error.message : String(error)),
         });
-        const { serial } = await adaptor.pipe(failOnErrorChunk(chunks), { signal, headers: { ...headers } });
+        const { serial } = await adaptor.pipe(withoutToolInputAsItStreams(failOnErrorChunk(chunks)), { signal, headers: { ...headers } });
+        await readingCalls;
+        await passing;
 
         const [text, toolCalls, response, finishReason] = await Promise.all([
           result.text,
@@ -161,8 +195,15 @@ export function createActivities({ pool, objectIds, resolveModel, watcher, signa
           serial,
         };
       } catch (error) {
+        await passing;
         // Temporal cancelled the activity, so report the cancel rather than the error it caused.
         if (signal.aborted) throw signal.reason;
+        // The workflow has applied the calls that were passed on. A second attempt would have the
+        // model write them again, and they would be applied twice. So this step is not retried:
+        // the workflow goes on from what was done.
+        if (passedOn > 0) {
+          throw ApplicationFailure.nonRetryable(error instanceof Error ? error.message : String(error), 'StepFailedPartWay');
+        }
         throw error;
       } finally {
         clearInterval(heartbeat);
@@ -206,6 +247,7 @@ export function createActivities({ pool, objectIds, resolveModel, watcher, signa
       // the agent is told from a timer, later. So it is taken now.
       const temporal = signalWorkflow ? undefined : getClient();
       const signal = signalWorkflow ?? (async (id: string, name: string) => void (await temporal!.workflow.getHandle(id).signal(name)));
+
       const tellAgent = () =>
         signal(workflowId, 'canvasChanged').catch((error) => console.warn('[activities] could not tell the agent about a change', error));
 
@@ -266,6 +308,19 @@ export function createActivities({ pool, objectIds, resolveModel, watcher, signa
  * The AI SDK reports a model failure as an `error` chunk and then ends the stream normally.
  * Throwing instead fails the activity, so Temporal retries the step.
  */
+/**
+ * Leaves out the chunks that carry a tool call's input as the model writes it. The whole call still
+ * goes to the channel, once, when it is complete. Each of those chunks is a publish the pipe waits
+ * for, and nothing reads them: the chat shows what a call did, from the action the workflow
+ * publishes when it has applied it.
+ */
+async function* withoutToolInputAsItStreams<T extends { type: string }>(stream: AsyncIterable<T>): AsyncGenerator<T> {
+  for await (const chunk of stream) {
+    if (chunk.type === 'tool-input-start' || chunk.type === 'tool-input-delta') continue;
+    yield chunk;
+  }
+}
+
 async function* failOnErrorChunk<T extends { type: string }>(stream: AsyncIterable<T>): AsyncGenerator<T> {
   for await (const chunk of stream) {
     if (chunk.type === 'error') {

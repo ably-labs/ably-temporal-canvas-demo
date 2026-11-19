@@ -236,6 +236,10 @@ browser ──POST /api/prompt──▶ Vercel function ──signalWithStart─
    unit tested) and publishes them with the plugin's `channel.object.publish()`. The plugin gives each
    operation a deterministic id, so a retried activity is not applied twice. New shapes are created
    with `mapCreateWithObjectId`, which Ably can deduplicate, unlike a plain `mapCreate`.
+   The workflow does not wait for the step to end. The activity signals the workflow with each tool
+   call as soon as the model has finished writing it, and the workflow applies it while the rest
+   still streams. So the first shape of a long setup is on the canvas while the model is writing
+   the second.
 4. After each tool call the workflow publishes a `canvas.action` message through the plugin, and the
    feed shows it. Tool results go back to the model for the next step.
 5. Every browser renders the canvas from LiveObjects, so the agent's edits appear the same way a
@@ -244,6 +248,16 @@ browser ──POST /api/prompt──▶ Vercel function ──signalWithStart─
 If a model step fails, Temporal retries the activity. Every message carries `requestId`, `step`,
 `activityId` and `attempt` headers, and the retry reuses the message id, so clients replace the
 failed attempt's partial text with the retry's.
+
+A step that fails after some of its tool calls were applied is not run again, since the model would
+make those calls a second time. The workflow goes on from what the step did: it shows the model the
+calls and their results, and asks for the next step.
+
+The activity reads the model's stream twice: once for the tool calls, and once to publish to the
+channel. Publishing is the slower of the two, because the pipe waits for Ably to acknowledge each
+message that opens a stream, so it must not hold the tool calls back. For the same reason the
+chunks that carry a tool call's input as it is written are left out, and the whole call is published
+once.
 
 ## What the model is told about the canvas
 

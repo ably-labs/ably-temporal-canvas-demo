@@ -99,7 +99,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
    * With `lateJoiner`, a second client loads the stored conversation as soon as the first action
    * lands, and rewinds the channel to its serial, as a browser that opens mid-turn does.
    */
-  async function runPrompt(model: LanguageModel, text: string, options: { lateJoiner?: boolean; user?: PromptInput['user']; leavesMidTurn?: Required<PromptInput['user']> } = {}) {
+  async function runPrompt(model: LanguageModel, text: string, options: { lateJoiner?: boolean; user?: PromptInput['user']; leavesMidTurn?: Required<PromptInput['user']>; onFirstAction?: (observed: Observed) => void } = {}) {
     const canvasId = `test-${randomUUID().slice(0, 8)}`;
     const workflowId = workflowIdForCanvas(canvasId);
     const channelName = channelNameFor(process.env.CHANNEL_NAMESPACE, workflowId);
@@ -139,6 +139,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     const leaverPresence = leaverClient?.channels.get(spaceChannelNameFor(channelName)).presence;
     await leaverPresence?.enter({ profileUpdate: { id: 'p1', current: { name: leaver!.name, deviceId: leaver!.deviceId } } });
     void firstActionSeen.then(() => leaverPresence?.leave());
+    void firstActionSeen.then(() => options.onFirstAction?.(observed));
 
     try {
       const handle = await env.client.workflow.signalWithStart(CANVAS_WORKFLOW_TYPE, {
@@ -319,6 +320,48 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     }
   });
 
+  it.skipIf(liveModel)('applies each tool call as it arrives, while the model is still writing the rest', async () => {
+    const square = (x: number) => ({ toolName: 'create_shape', input: { kind: 'rectangle', x, y: 400, width: 80, height: 80, color: RED } });
+    // The model is slow, so there is time between one call and the next.
+    const { model } = scriptedModel([{ text: 'Drawing four squares. ', toolCalls: [square(100), square(300), square(500), square(700)] }, { text: 'Four squares are drawn.' }], { chunkDelayInMs: 400 });
+    // What had come down the agent's stream when its first change landed on the canvas.
+    let streamedAtFirstAction: string[] = [];
+    const { stored, canvas } = await runPrompt(model, 'Draw four squares', {
+      onFirstAction: (observed) => {
+        streamedAtFirstAction = observed.events.filter((event) => event.headers.step === 0).map((event) => event.type);
+      },
+    });
+
+    // The first square was on the canvas before the step had finished streaming.
+    expect(streamedAtFirstAction.length).toBeGreaterThan(0);
+    expect(streamedAtFirstAction).not.toContain('finish');
+    // Each call was applied once, in the model's order.
+    expect(stored.turns[0].actions.map((action) => action.ok)).toEqual([true, true, true, true]);
+    expect(canvas.shapes.filter((shape) => shape.color === RED).map((shape) => shape.x)).toEqual([100, 300, 500, 700]);
+    expect(stored.turns[0].status).toBe('completed');
+  });
+
+  it.skipIf(liveModel)('goes on from what a step had done when the step fails part of the way through', async () => {
+    const square = (x: number) => ({ toolName: 'create_shape', input: { kind: 'rectangle', x, y: 400, width: 80, height: 80, color: RED } });
+    const { model, calls } = scriptedModel([
+      // Two squares are drawn, and then the model call drops.
+      { text: 'Drawing three squares. ', toolCalls: [square(100), square(300)], thenFail: true },
+      { text: 'And the third. ', toolCalls: [square(500)] },
+      { text: 'Three squares are drawn.' },
+    ]);
+    const { stored, canvas, observed } = await runPrompt(model, 'Draw three squares');
+
+    // The step was not run again, so the first two squares were not drawn twice.
+    expect(calls()).toHaveLength(3);
+    expect(canvas.shapes.filter((shape) => shape.color === RED).map((shape) => shape.x)).toEqual([100, 300, 500]);
+    expect(stored.turns[0].status).toBe('completed');
+    expect(observed.turns.at(-1)?.status).toBe('completed');
+    // The model was shown the calls it had made and what came of them, and went on from there.
+    const next = JSON.stringify(calls()[1].prompt);
+    expect(next).toContain('"toolName":"create_shape"');
+    expect(next).toContain('Done. Created');
+  });
+
   it.skipIf(liveModel)('lets the model correct a tool call that was refused for not fitting the tool', async () => {
     const { model, calls } = scriptedModel([
       // "red" is not a hex colour, so the call is refused before the workflow sees it.
@@ -355,20 +398,21 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     const { observed, stored, joiner } = await runPrompt(model, 'Make it red and add a circle', { lateJoiner: true });
     const { snapshot, observed: joined } = joiner!;
 
-    // When the client loaded, the turn was under way: stored, running, with the first step's reply.
+    // When the client loaded, the turn was under way: stored and running, with the action that had
+    // just landed. The first step was still streaming, so its reply was not stored yet.
     expect(snapshot.serial).toEqual(expect.any(String));
     expect(snapshot.serial! < stored.serial!).toBe(true);
-    expect(snapshot.turns[0]).toMatchObject({ status: 'running', prompt: 'Make it red and add a circle', replies: ['On it.'] });
+    expect(snapshot.turns[0]).toMatchObject({ status: 'running', prompt: 'Make it red and add a circle' });
     expect(snapshot.turns[0].actions.length).toBeGreaterThanOrEqual(1);
 
-    // The rewind delivered the rest and nothing older: no prompt, no first step.
+    // The rewind delivered the step that was streaming from its start, and nothing older: no prompt.
     expect(joined.events.some((event) => event.type === 'user-message')).toBe(false);
-    expect(joined.events.some((event) => event.headers.step === 0)).toBe(false);
-    expect(streamedText(joined)).toBe(finalReply);
+    expect(streamedText(joined).endsWith(finalReply)).toBe(true);
     expect(joined.turns.map((turn) => turn.status)).toEqual(['completed']);
 
     // Stored plus rewound is the whole turn, the same as a client that was there throughout saw.
-    expect(`${replyText(snapshot.turns[0])} ${streamedText(joined)}`).toBe(streamedText(observed));
+    const words = (text: string) => text.split(/\s+/).filter(Boolean).join(' ');
+    expect(words(`${replyText(snapshot.turns[0])} ${streamedText(joined)}`)).toBe(words(streamedText(observed)));
     const actionIds = new Set([...snapshot.turns[0].actions, ...joined.actions].map((action) => action.toolCallId));
     expect([...actionIds].sort()).toEqual(observed.actions.map((action) => action.toolCallId).sort());
   });

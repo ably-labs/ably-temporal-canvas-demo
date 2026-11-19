@@ -4,7 +4,8 @@ import { simulateReadableStream } from 'ai';
 
 export type ScriptedStep =
   | { text: string }
-  | { toolCalls: { toolName: string; input: unknown }[]; text?: string }
+  /** With `thenFail`, the stream fails after the tool calls, as a model call that drops part of the way through does. */
+  | { toolCalls: { toolName: string; input: unknown }[]; text?: string; thenFail?: boolean }
   /** Streams some text, then fails, as a model call that drops mid-response does. */
   | { failAfterText: string };
 
@@ -44,7 +45,8 @@ export function scriptedModel(steps: ScriptedStep[], options: { chunkDelayInMs?:
             input: JSON.stringify(toolCall.input),
           }),
         );
-        chunks.push({
+        if ('thenFail' in step && step.thenFail) chunks.push({ type: 'error', error: new Error('scripted model failure') });
+        else chunks.push({
           type: 'finish',
           finishReason: { unified: toolCalls.length > 0 ? 'tool-calls' : 'stop', raw: undefined },
           usage,
