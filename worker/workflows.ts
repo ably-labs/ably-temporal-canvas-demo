@@ -89,12 +89,15 @@ import {
 import { newerSerial, replyText, snapshotConversation, trimTurns } from '../shared/conversation.js';
 import {
   buildNotification,
+  DEVICE_ID,
+  deviceToNotify,
   findPerson,
   MAX_NOTIFICATION_LENGTH,
   parseDevices,
   peopleAway,
   peopleToNotify,
   type Person,
+  type PresentPerson,
   rememberPerson,
 } from '../shared/people.js';
 import {
@@ -709,14 +712,15 @@ async function runTurn(
   let step = 0;
   // Who is on the canvas as the turn begins.
   const atStart: Person[] = [];
+  // The devices notified during the turn, by the agent itself or at the end of it.
+  const notifiedDevices = new Set<string>();
 
   /**
    * Tells everyone who cannot see how the turn went: the people the agent has worked for, and
-   * anyone who was on the canvas when the turn began, who are not on the canvas now. They are
-   * reached through the device their browser keeps on the canvas while its notifications are on.
-   * This is done here, and not left to the model, so that it happens at the end of every turn,
-   * whoever or whatever started it. Someone the agent has already notified during the turn is not
-   * told twice.
+   * anyone who was on the canvas when the turn began, who have the bell on and whose device has
+   * nobody on the canvas now. This is done here, and not left to the model, so that it happens at
+   * the end of every turn, whoever or whatever started it. A device is told once in a turn: one
+   * the agent has notified already is not told again.
    */
   const tellThoseAway = async (message: string): Promise<void> => {
     if (!context.people) return;
@@ -724,11 +728,17 @@ async function runTurn(
     // If presence cannot be read, nobody is notified: there is no telling who is away.
     if (!nowPresent) return;
     const devices = await readDevices(canvasChannelName);
-    const away = peopleToNotify({ known: context.people.list(), atStart, present: nowPresent, devices });
+    const away = peopleToNotify({
+      known: context.people.list(),
+      atStart,
+      present: nowPresent,
+      devices,
+      ...(prompt.trigger ? {} : { askedBy: prompt.user.clientId }),
+      alreadyNotified: notifiedDevices,
+    });
     for (const member of away) {
-      if (turn.actions.some((action) => action.tool === NOTIFY_TOOL && action.ok && action.summary.startsWith(`Notified ${member.name}:`))) continue;
       const toolCallId = `told-${turnId}-${member.clientId}`;
-      const outcome = await sendNotification(context.people, context.identity.name, member, message.slice(0, MAX_NOTIFICATION_LENGTH), toolCallId);
+      const outcome = await sendNotification(context.people, context.identity.name, member, message.slice(0, MAX_NOTIFICATION_LENGTH), toolCallId, notifiedDevices);
       const action: ActionEvent = { turnId, toolCallId, tool: NOTIFY_TOOL, ...outcome };
       const actionSerial = await publishStatus<ActionEvent>(chatChannelName, ACTION_MESSAGE_NAME, action);
       turn.actions.push(action);
@@ -815,7 +825,7 @@ async function runTurn(
           // A push notification to someone who has left the canvas. It changes no shape, but it is
           // an action in the agent's chat, so everyone can see who was told what.
           await updateActor(context, { status: 'working', statusText: 'Sending a notification' });
-          const outcome = await notifyPerson(context.people, context.identity.name, canvasChannelName, call);
+          const outcome = await notifyPerson(context.people, context.identity.name, canvasChannelName, call, notifiedDevices);
           const action: ActionEvent = { turnId, toolCallId: call.toolCallId, tool: call.toolName, ...outcome };
           const actionSerial = await publishStatus<ActionEvent>(chatChannelName, ACTION_MESSAGE_NAME, action);
           turn.actions.push(action);
@@ -1080,13 +1090,16 @@ async function publishStatus<T>(channelName: string, name: string, data: T): Pro
  * The people in the canvas's space, read from presence over REST. Someone who closes the canvas
  * leaves presence. Undefined when presence could not be read, which is not the same as nobody.
  */
-async function listPresent(canvasChannelName: string): Promise<Person[] | undefined> {
+async function listPresent(canvasChannelName: string): Promise<PresentPerson[] | undefined> {
   try {
     const page = await statusAbly.channels.get(spaceChannelNameFor(canvasChannelName)).presence.get({ limit: 100 });
     return page.items.map((member) => {
-      const profile = (member.data as { profileUpdate?: { current?: { name?: unknown } } } | undefined)?.profileUpdate?.current;
+      const profile = (member.data as { profileUpdate?: { current?: { name?: unknown; deviceId?: unknown } } } | undefined)?.profileUpdate?.current;
       const name = profile?.name;
-      return { clientId: member.clientId, name: typeof name === 'string' && name ? name : member.clientId };
+      // A browser that is registered for notifications says in presence which device it is. This
+      // is where it is, and not a wish to be notified: that is the person's bell, on the canvas.
+      const deviceId = typeof profile?.deviceId === 'string' && DEVICE_ID.test(profile.deviceId) ? profile.deviceId : undefined;
+      return { clientId: member.clientId, name: typeof name === 'string' && name ? name : member.clientId, ...(deviceId ? { deviceId } : {}) };
     });
   } catch (error) {
     if (isCancellation(error)) throw error;
@@ -1105,6 +1118,7 @@ async function notifyPerson(
   agentName: string,
   canvasChannelName: string,
   call: StepToolCall,
+  notifiedDevices: Set<string>,
 ): Promise<{ ok: boolean; summary: string }> {
   const input = (call.input ?? {}) as { name?: unknown; message?: unknown };
   const name = String(input.name ?? '').trim();
@@ -1120,15 +1134,14 @@ async function notifyPerson(
   }
   // Read presence now, and not from the start of the turn: the person may have come or gone since.
   // If presence cannot be read, send it: a notification too many is better than one that is missed.
-  const present = await listPresent(canvasChannelName);
-  if (present?.some((member) => member.clientId === person.clientId)) {
-    return { ok: true, summary: `${person.name} is on the canvas, so no notification was sent` };
+  const present = (await listPresent(canvasChannelName)) ?? [];
+  const outcome = deviceToNotify(person, present, await readDevices(canvasChannelName));
+  if ('deviceId' in outcome) return sendNotification(people, agentName, { ...person, deviceId: outcome.deviceId }, message, call.toolCallId, notifiedDevices);
+  if (outcome.reason === 'on-canvas') return { ok: true, summary: `${person.name} is on the canvas, so no notification was sent` };
+  if (outcome.reason === 'device-on-canvas') {
+    return { ok: true, summary: `Someone is on the canvas on ${person.name}'s device, so no notification was sent` };
   }
-  const deviceId = (await readDevices(canvasChannelName))[person.clientId];
-  if (!deviceId) {
-    return { ok: false, summary: `${person.name} has left the canvas and has not turned on notifications, so they could not be told.` };
-  }
-  return sendNotification(people, agentName, { ...person, deviceId }, message, call.toolCallId);
+  return { ok: false, summary: `${person.name} has left the canvas and has not turned on notifications, so they could not be told.` };
 }
 
 /**
@@ -1152,6 +1165,7 @@ async function sendNotification(
   person: Person & { deviceId: string },
   message: string,
   tag: string,
+  notifiedDevices: Set<string>,
 ): Promise<{ ok: boolean; summary: string }> {
   try {
     // A retried publish sends the notification again. The tag makes the second replace the first.
@@ -1159,6 +1173,7 @@ async function sendNotification(
       { deviceId: person.deviceId },
       buildNotification({ agentName, canvasId: people.canvasId, agentId: people.agentId, clientId: person.clientId, message, tag }),
     );
+    notifiedDevices.add(person.deviceId);
     return { ok: true, summary: `Notified ${person.name}: ${message}` };
   } catch (error) {
     if (isCancellation(error)) throw error;

@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { buildSystemPrompt } from '../../shared/agent-prompt';
-import { buildNotification, deviceKey, findPerson, MAX_PEOPLE, parseDevices, peopleAway, peopleToNotify, type Person, rememberPerson } from '../../shared/people';
+import {
+  buildNotification,
+  deviceKey,
+  deviceToNotify,
+  findPerson,
+  MAX_PEOPLE,
+  parseDevices,
+  peopleAway,
+  peopleToNotify,
+  type Person,
+  type PresentPerson,
+  rememberPerson,
+} from '../../shared/people';
 import { validatePrompt } from '../../shared/protocol';
 
 const tess: Person = { clientId: 'user-tess', name: 'Tess' };
@@ -64,14 +76,55 @@ describe('who is told how a turn went', () => {
     expect(peopleToNotify({ known: [], atStart: [ravi], present: [], devices })).toEqual([{ ...ravi, deviceId: 'device-0003' }]);
   });
 
-  it('counts someone as on the canvas when their browser is there in another tab', () => {
-    // Tess came back in a new tab, which is a new person to the demo, on the same browser.
-    const tessAgain: Person = { clientId: 'user-tess2', name: 'Brisk Otter' };
-    expect(peopleToNotify({ known: [tess], atStart: [], present: [tessAgain], devices: { ...devices, [tessAgain.clientId]: 'device-0001' } })).toEqual([]);
-  });
-
   it('tells each person once', () => {
     expect(peopleToNotify({ known: [tess], atStart: [tess], present: [], devices })).toEqual([{ ...tess, deviceId: 'device-0001' }]);
+  });
+});
+
+describe('people who share a device', () => {
+  // Tess and Omar use one browser. Ravi has his own.
+  const ravi: Person = { clientId: 'user-ravi', name: 'Ravi' };
+  const shared = 'device-0001';
+
+  it('leaves the device alone while anyone is on the canvas on it, whatever their own bell says', () => {
+    // Tess has the bell on and has left. Omar is on the canvas at the same browser, with his bell off.
+    const present: PresentPerson[] = [{ ...omar, deviceId: shared }];
+    expect(peopleToNotify({ known: [tess, omar], atStart: [], present, devices: { [tess.clientId]: shared } })).toEqual([]);
+    expect(deviceToNotify(tess, present, { [tess.clientId]: shared })).toEqual({ reason: 'device-on-canvas' });
+  });
+
+  it('notifies the device when nobody is on it and one of them has the bell on', () => {
+    // Omar's bell is off, and both have left. Ravi is on the canvas at another browser.
+    const present: PresentPerson[] = [{ ...ravi, deviceId: 'device-0003' }];
+    expect(peopleToNotify({ known: [tess, omar], atStart: [], present, devices: { [tess.clientId]: shared } })).toEqual([{ ...tess, deviceId: shared }]);
+  });
+
+  it('notifies the device once when both have the bell on, for the one who asked', () => {
+    const devices = { [tess.clientId]: shared, [omar.clientId]: shared };
+    expect(peopleToNotify({ known: [tess, omar], atStart: [], present: [], devices, askedBy: tess.clientId })).toEqual([{ ...tess, deviceId: shared }]);
+    expect(peopleToNotify({ known: [tess, omar], atStart: [], present: [], devices, askedBy: omar.clientId })).toEqual([{ ...omar, deviceId: shared }]);
+  });
+
+  it('notifies it for the one the agent worked for last, when the agent began the turn itself', () => {
+    const devices = { [tess.clientId]: shared, [omar.clientId]: shared };
+    expect(peopleToNotify({ known: [tess, omar], atStart: [], present: [], devices })).toEqual([{ ...omar, deviceId: shared }]);
+  });
+
+  it('does not notify a device the agent has notified already in the turn', () => {
+    const devices = { [tess.clientId]: shared, [omar.clientId]: shared, [ravi.clientId]: 'device-0003' };
+    expect(peopleToNotify({ known: [tess, omar, ravi], atStart: [], present: [], devices, alreadyNotified: new Set([shared]) })).toEqual([{ ...ravi, deviceId: 'device-0003' }]);
+  });
+
+  it('counts a device as on the canvas from a bell kept there too', () => {
+    // Omar's browser has not said which device it is, but his bell on the canvas does.
+    const devices = { [tess.clientId]: shared, [omar.clientId]: shared };
+    expect(peopleToNotify({ known: [tess], atStart: [], present: [omar], devices })).toEqual([]);
+  });
+
+  it('says why one person cannot be notified', () => {
+    expect(deviceToNotify(tess, [tess], { [tess.clientId]: shared })).toEqual({ reason: 'on-canvas' });
+    expect(deviceToNotify(omar, [], { [tess.clientId]: shared })).toEqual({ reason: 'bell-off' });
+    expect(deviceToNotify(tess, [], { [tess.clientId]: shared })).toEqual({ deviceId: shared });
   });
 });
 

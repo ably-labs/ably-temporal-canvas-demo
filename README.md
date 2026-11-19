@@ -56,11 +56,13 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
   it has done, what it is waiting for. The notes are shown at the top of its chat, and it reads them
   every time it looks at the canvas again.
 - **Agents notify people who have left.** Press the bell in the header to turn notifications on for
-  your browser. Every agent you have asked for something then sends you a push notification at the
-  end of each of its turns while you are away from the canvas, with its closing words. You do not
-  have to ask it to. The bell is the only switch: an agent goes by how it stands when its turn
-  ends, so turning it off stops the notifications, and turning it on starts them, at once. Pressing the notification opens the canvas on that agent's chat. While you are
-  on the canvas you get none: you can see what the agent does.
+  yourself. Every agent you have asked for something then sends you a push notification at the end
+  of each of its turns while you are away from the canvas, with its closing words. You do not have
+  to ask it to. The bell is the only switch: an agent goes by how it stands when its turn ends, so
+  turning it off stops the notifications, and turning it on starts them, at once. Pressing the
+  notification opens the canvas on that agent's chat, as you. The bell is yours and not the
+  browser's: someone else who uses the same browser under another name has their own. A browser is
+  not notified while anyone is on the canvas in it.
 - **Agents answer each other.** An agent hears about every change to the shapes, whoever made it, so
   two agents can play a game against each other or pass work between them, for as long as it takes.
   Nothing stops two agents from undoing each other for ever: remove one if that happens.
@@ -185,31 +187,38 @@ sprite for people to read, and gives them back with every check and every turn.
 An agent goes on working after the person who gave it its job has closed the canvas. So an agent on
 the canvas has a `notify_person` tool, which takes a name and a short message.
 
-1. **The browser registers for push.** The bell in the header calls `client.push.activate()`. That
-   registers `public/push-worker.js` as a service worker, asks for permission, and registers the
-   browser with Ably as a device. The token from `/api/token` carries `push-subscribe` for this.
-   The browser keeps its device id.
-2. **The bell is kept on the canvas.** While the bell is on, the browser keeps its device id on the
-   canvas, in LiveObjects under `device_<client id>`. Turning the bell off removes it, along with
-   any other key on the canvas that holds the same device. The key stays after the tab has closed,
-   so an agent can find it at any later time. This is the only place an agent looks: a request
-   carries no device id, and nor does presence. The agent's workflow remembers who has asked it
-   for something, by client id and name.
+1. **The browser registers for push.** The first person to turn the bell on in a browser makes it
+   call `client.push.activate()`. That registers `public/push-worker.js` as a service worker, asks
+   for permission, and registers the browser with Ably as a device. The token from `/api/token`
+   carries `push-subscribe` for this. The browser keeps its device id, and which of the people who
+   use it have the bell on. It stays registered until the last of them turns the bell off.
+2. **Each person's bell is kept on the canvas.** While someone's bell is on, the browser keeps its
+   device id on the canvas, in LiveObjects under `device_<their client id>`. Turning the bell off
+   removes that key, and nobody else's. The key stays after the tab has closed, so an agent can
+   find it at any later time. This is the only place an agent looks for whether to notify someone.
+   A registered browser also says which device it is in its Spaces profile, for everyone who uses
+   it, whatever their own bell says: that tells an agent that someone is at that browser now. The
+   agent's workflow remembers who has asked it for something, by client id and name.
 3. **The agent is told who has left.** The workflow reads the presence set of the canvas's space
    over REST when a turn begins, and again after each step of it, since a person can leave while the
    agent works. The agent is told who is on the canvas, and which of the people it has worked for
    are not.
 4. **The workflow decides whether to send.** When the model calls `notify_person`, the workflow
-   reads presence again. If the person is there, nothing is sent, and the model is told so. If they
-   are not, it reads their device from the canvas and calls `push.admin.publish({ deviceId }, …)`. Both calls go through the
-   Temporal plugin, so they are activities. The chat shows the outcome as an action.
-5. **The workflow makes sure.** At the end of every turn, of every agent, the workflow reads
-   presence and the devices on the canvas, and notifies everyone who has the bell on, is not on the
-   canvas, and is either someone the agent has worked for or someone who was there when the turn
-   began. It does not matter who or what began the turn: a turn the agent starts by itself, because
-   the canvas changed, is reported as well. The message is the agent's closing words, or the error
-   if the turn failed. Someone whose browser is on the canvas in another tab counts as there.
-   Someone the model has already notified in the turn is not told twice.
+   reads presence and the canvas again. Nothing is sent, and the model is told why, if the person
+   is on the canvas, if their bell is off, or if anyone at all is on the canvas on their device.
+   Otherwise it calls `push.admin.publish({ deviceId }, …)`. These calls go through the Temporal
+   plugin, so they are activities. The chat shows the outcome as an action.
+5. **The workflow makes sure.** At the end of every turn, of every agent, the workflow does the
+   same for everyone the turn may concern: the people the agent has worked for, and the people who
+   were on the canvas when the turn began. It does not matter who or what began the turn: a turn
+   the agent starts by itself, because the canvas changed, is reported as well. The message is the
+   agent's closing words, or the error if the turn failed.
+
+   The decision is made for each device. A device is notified when at least one of those people has
+   the bell on for it, and nobody is on the canvas on it, with or without a bell. It is notified
+   once in a turn, however many people share it: for the person who asked, if they are one of
+   them, and otherwise for the one the agent worked for last. A device the model has notified in
+   the turn is not told again.
 6. **The service worker shows it.** It shows the notification, and on a press opens
    `/?canvas=<id>&agent=<id>&user=<client id>`, which opens that agent's chat. The `user` parameter
    is the client id of the person notified: the new tab takes that identity, with the name and
@@ -415,9 +424,13 @@ tests/      Unit and integration tests
 - Ably accepts a notification for a device it does not know, so "Notified" in an agent's chat means
   Ably took the notification, not that the browser showed it. Delivery failures are on Ably's
   `[meta]log:push` channel.
-- Notifications reach the browser that asked. A second browser of the same person is a different
-  person to this demo. Turning the bell off clears it on the canvas that is open. On another canvas
-  an agent may still show "Notified", but the browser is no longer registered, so nothing arrives.
+- Notifications reach the browser the bell was pressed in. A second browser of the same person is
+  a different person to this demo. Turning the bell off clears it on the canvas that is open. On
+  another canvas the key stays until that person opens it again, and an agent there still notifies
+  the browser for as long as someone else keeps it registered.
+- An agent knows that someone is at a browser only once the browser is registered, which the first
+  bell does. Two people at one browser where nobody has ever pressed the bell get no notifications
+  anyway.
 - Each agent on a canvas holds one activity open for as long as it is there, and the worker one
   more realtime connection for all of them.
 - Every change to the shapes costs one short model call for each agent on the canvas that is keeping

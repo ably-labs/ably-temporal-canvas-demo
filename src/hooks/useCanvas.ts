@@ -3,7 +3,7 @@
  * Every collaborator and the agent write to the same objects, and Ably merges the writes.
  */
 import { useCallback, useMemo, useRef } from 'react';
-import { DEVICE_KEY_PREFIX, deviceKey } from '../../shared/people';
+import { deviceKey } from '../../shared/people';
 import { LiveMap, type LiveMapBatchContext, type LiveMapPathObject, type Value } from '@ably/pubsub-device/liveobjects';
 import { useObject } from '@ably/pubsub-device/liveobjects/react';
 import {
@@ -49,10 +49,10 @@ export interface CanvasApi {
   canvasAgentModel: string;
   setCanvasAgentModel(model: string): void;
   /**
-   * Keeps on the canvas the device a person is notified on. With no device, takes it off, along
-   * with every other key that holds `previous`, the device this browser had until now.
+   * Keeps one person's bell on the canvas: the device they are notified on while it is on, and
+   * nothing while it is off. Other people's keys are left alone, also those for the same device.
    */
-  setDevice(clientId: string, deviceId: string | undefined, previous?: string): void;
+  setDevice(clientId: string, deviceId: string | undefined): void;
 }
 
 const report = (action: string) => (error: unknown) => console.error(`[canvas] ${action} failed`, error);
@@ -181,21 +181,11 @@ export function useCanvas(): CanvasApi {
   const latestValue = useRef(value);
   latestValue.current = value;
   const setDevice = useCallback(
-    (clientId: string, deviceId: string | undefined, previous?: string) => {
+    (clientId: string, deviceId: string | undefined) => {
       if (!object) return;
-      const root = (latestValue.current ?? {}) as Record<string, unknown>;
-      if (deviceId) {
-        if (root[deviceKey(clientId)] !== deviceId) object.set(deviceKey(clientId), deviceId).catch(report('turn notifications on'));
-        return;
-      }
-      // Off: this person's key goes, and so does every key that holds the device this browser had.
-      const keys = Object.keys(root).filter((key) => key === deviceKey(clientId) || (previous !== undefined && key.startsWith(DEVICE_KEY_PREFIX) && root[key] === previous));
-      if (keys.length === 0) return;
-      object
-        .batch((context) => {
-          for (const key of keys) context.remove(key);
-        })
-        .catch(report('turn notifications off'));
+      const current = ((latestValue.current ?? {}) as Record<string, unknown>)[deviceKey(clientId)];
+      if ((typeof current === 'string' ? current : undefined) === deviceId) return;
+      (deviceId ? object.set(deviceKey(clientId), deviceId) : object.remove(deviceKey(clientId))).catch(report(`turn notifications ${deviceId ? 'on' : 'off'}`));
     },
     [object],
   );

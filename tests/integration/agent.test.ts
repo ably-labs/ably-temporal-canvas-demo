@@ -100,7 +100,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
    * With `lateJoiner`, a second client loads the stored conversation as soon as the first action
    * lands, and rewinds the channel to its serial, as a browser that opens mid-turn does.
    */
-  async function runPrompt(model: LanguageModel, text: string, options: { lateJoiner?: boolean; user?: PromptInput['user']; leavesMidTurn?: PromptInput['user']; devices?: Record<string, string>; onFirstAction?: (observed: Observed) => void } = {}) {
+  async function runPrompt(model: LanguageModel, text: string, options: { lateJoiner?: boolean; user?: PromptInput['user']; leavesMidTurn?: PromptInput['user']; stays?: PromptInput['user'] & { deviceId?: string }; devices?: Record<string, string>; onFirstAction?: (observed: Observed) => void } = {}) {
     const canvasId = `test-${randomUUID().slice(0, 8)}`;
     const workflowId = workflowIdForCanvas(canvasId);
     const channelName = channelNameFor(process.env.CHANNEL_NAMESPACE, workflowId);
@@ -144,6 +144,13 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     const leaverPresence = leaverClient?.channels.get(spaceChannelNameFor(channelName)).presence;
     await leaverPresence?.enter({ profileUpdate: { id: 'p1', current: { name: leaver!.name } } });
     void firstActionSeen.then(() => leaverPresence?.leave());
+    // Someone who is on the canvas for the whole turn. A browser that is registered for
+    // notifications says in its profile which device it is.
+    const stayer = options.stays;
+    const stayerClient = stayer ? createRealtimeClient({ key: ablyApiKey, clientId: stayer.clientId }) : undefined;
+    await stayerClient?.channels
+      .get(spaceChannelNameFor(channelName))
+      .presence.enter({ profileUpdate: { id: 'p2', current: { name: stayer!.name, ...(stayer!.deviceId ? { deviceId: stayer!.deviceId } : {}) } } });
     void firstActionSeen.then(() => options.onFirstAction?.(observed));
 
     try {
@@ -181,6 +188,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       afterClient.close();
       joinerClient?.close();
       leaverClient?.close();
+      stayerClient?.close();
 
       await handle.terminate('test finished');
       return { prompt, observed, state, stored, canvas, joiner, afterCompletion: after.observed };
@@ -803,6 +811,28 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       ['update_shape', true, expect.any(String)],
       ['notify_person', true, 'Notified Tess: The rectangle is red.'],
     ]);
+  });
+
+  it.skipIf(liveModel)('leaves a shared device alone while someone else is on the canvas on it', async () => {
+    const script = () =>
+      scriptedModel([
+        { text: 'Making it red. ', toolCalls: [{ toolName: 'update_shape', input: { id: seedShape.id, color: RED } }] },
+        { text: 'The rectangle is red.' },
+      ]).model;
+    const id = () => `user-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const notified = (stored: StoredConversation) => stored.turns[0].actions.filter((action) => action.tool === 'notify_person').map((action) => action.summary);
+    // Tess and Omar use one browser. Tess has the bell on, asks, and leaves. Omar's bell is off.
+    const tess = { clientId: id(), name: 'Tess' };
+    const omar = { clientId: id(), name: 'Omar' };
+    const devices = { [tess.clientId]: 'device-test-0005' };
+
+    // Omar is on the canvas at that browser: the device is not notified.
+    const withOmar = await runPrompt(script(), 'Make this red', { user: tess, devices, stays: { ...omar, deviceId: 'device-test-0005' } });
+    expect(notified(withOmar.stored)).toEqual([]);
+
+    // Someone is on the canvas at another browser: the shared device is notified, for Tess.
+    const withAnother = await runPrompt(script(), 'Make this red', { user: tess, devices, stays: { ...omar, deviceId: 'device-test-0006' } });
+    expect(notified(withAnother.stored)).toEqual(['Notified Tess: The rectangle is red.']);
   });
 
   it.skipIf(liveModel)('tells someone who was on the canvas when a turn began, and left during it, how it went', async () => {

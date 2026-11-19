@@ -1,45 +1,67 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PubSubClient } from '@ably/pubsub-device';
 import { usePubSubClient } from '@ably/pubsub-device/react';
-import { browserIsSubscribed, forgetPushRegistration, pushDeviceId, pushSupported, storePushDeviceId } from '../lib/push';
+import { bellsOn, browserIsSubscribed, clearBells, forgetPushRegistration, pushSupported, registeredDeviceId, setBell, storePushDeviceId } from '../lib/push';
 
 /** `blocked`: the person refused notifications in the browser, and only they can allow them again. */
 export type PushState = 'unsupported' | 'off' | 'on' | 'blocked' | 'working';
 
-function currentState(): PushState {
+function currentState(clientId: string): PushState {
   if (!pushSupported()) return 'unsupported';
   if (Notification.permission === 'denied') return 'blocked';
-  return pushDeviceId() && Notification.permission === 'granted' ? 'on' : 'off';
+  return registeredDeviceId() && bellsOn().includes(clientId) ? 'on' : 'off';
+}
+
+export interface PushNotifications {
+  /** This person's bell. */
+  state: PushState;
+  /**
+   * The device this browser is registered as, if anyone using it has the bell on. It says which
+   * browser this is, also for a person whose own bell is off.
+   */
+  deviceId: string | undefined;
+  toggle(): void;
 }
 
 /**
- * Whether agents can send this browser push notifications, and the way to turn that on and off.
- * Turning it on asks for permission, so it has to be called from a press.
+ * One person's bell: whether agents may send them push notifications in this browser, and the way
+ * to turn that on and off. The browser is registered with Ably while anyone's bell is on in it.
+ * Turning the bell on asks for permission, so it has to be called from a press.
  */
-export function usePushNotifications(onError: (message: string) => void): { state: PushState; toggle(): void } {
+export function usePushNotifications(clientId: string, onError: (message: string) => void): PushNotifications {
   const client = usePubSubClient() as PubSubClient;
-  const [state, setState] = useState<PushState>(currentState);
+  const [state, setState] = useState<PushState>(() => currentState(clientId));
+  const [deviceId, setDeviceId] = useState(registeredDeviceId);
+  const refresh = useCallback(() => {
+    setState(currentState(clientId));
+    setDeviceId(registeredDeviceId());
+  }, [clientId]);
 
-  // Notifications look on, but the browser has dropped its subscription: they are off.
+  // The browser looks registered, but it has dropped its subscription: every bell in it is off.
   useEffect(() => {
-    if (currentState() !== 'on') return;
+    if (!registeredDeviceId()) return;
     let cancelled = false;
     browserIsSubscribed().then((subscribed) => {
       if (cancelled || subscribed) return;
       storePushDeviceId(undefined);
-      setState(currentState());
+      clearBells();
+      refresh();
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refresh]);
 
-  // Another tab of this browser turned notifications on or off.
+  // Another tab of this browser turned a bell on or off. It may have been someone else's, which
+  // still changes whether the browser is registered.
   useEffect(() => {
-    const onStorage = () => setState((previous) => (previous === 'working' ? previous : currentState()));
+    const onStorage = () => {
+      setState((previous) => (previous === 'working' ? previous : currentState(clientId)));
+      setDeviceId(registeredDeviceId());
+    };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, []);
+  }, [clientId]);
 
   const toggle = useCallback(() => {
     const turnOn = state === 'off';
@@ -58,6 +80,7 @@ export function usePushNotifications(onError: (message: string) => void): { stat
           await client.push.deactivate().catch((error) => console.warn('[push] could not drop the old registration', error));
         }
         // Registers the service worker, asks for permission, and registers the browser with Ably.
+        // It does nothing if someone else's bell has registered this browser already.
         await client.push.activate();
         if (!(await browserIsSubscribed())) {
           // The old registration could not be dropped. Forget it, so that a reload starts clean.
@@ -65,14 +88,16 @@ export function usePushNotifications(onError: (message: string) => void): { stat
           throw new Error('the browser is not subscribed. Reload the page and try again');
         }
         storePushDeviceId((await client.getDevice()).id);
-      } else {
+        setBell(clientId, true);
+      } else if (setBell(clientId, false).length === 0) {
+        // Nobody who uses this browser wants notifications now, so it need not be registered.
         storePushDeviceId(undefined);
         await client.push.deactivate();
       }
     })()
       .catch((error) => {
         console.error('[push]', error);
-        if (turnOn) storePushDeviceId(undefined);
+        if (turnOn) setBell(clientId, false);
         if (Notification.permission !== 'denied') {
           const message = error instanceof Error ? error.message : String(error);
           onError(
@@ -83,8 +108,8 @@ export function usePushNotifications(onError: (message: string) => void): { stat
           );
         }
       })
-      .finally(() => setState(currentState()));
-  }, [client, state, onError]);
+      .finally(refresh);
+  }, [client, clientId, state, onError, refresh]);
 
-  return { state, toggle };
+  return { state, deviceId, toggle };
 }

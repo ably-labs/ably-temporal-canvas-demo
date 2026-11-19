@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSpace } from '@ably/spaces/react';
 import type { AgentActor } from '../../shared/canvas';
 import { CANVAS_AGENT_NAME, isValidAgentId } from '../../shared/config';
@@ -11,7 +11,7 @@ import { STARTERS } from '../../shared/starters';
 import { newAgentId, suggestAgentColor } from '../lib/agents';
 import { addAgent, removeAgent, sendPrompt, setModel, suggestAgents } from '../lib/api';
 import type { Identity } from '../lib/identity';
-import { promptUser, pushDeviceId } from '../lib/push';
+import { promptUser, registeredDeviceId } from '../lib/push';
 import { AgentChat } from './AgentChat';
 import { AgentPanel } from './AgentPanel';
 import { AvatarStack, RobotIcon, SparkleIcon } from './AvatarStack';
@@ -64,16 +64,30 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
     [showChat],
   );
 
+  const push = usePushNotifications(identity.clientId, setNotice);
+
   // Enter the space, so this user appears in everyone's avatar stack and can share a cursor.
   useEffect(() => {
     if (!space) return;
-    space.enter({ name: identity.name, color: identity.color, kind: 'user' }).catch((error) => {
+    const deviceId = registeredDeviceId();
+    space.enter({ name: identity.name, color: identity.color, kind: 'user', ...(deviceId ? { deviceId } : {}) }).catch((error) => {
       console.error('[space] enter failed', error);
     });
     return () => {
       space.leave().catch(() => undefined);
     };
   }, [space, identity]);
+  // The profile says which device this browser is, once anyone using it has turned the bell on.
+  // That is so an agent can see that someone is at this browser, and leave it alone: it says
+  // nothing of whether this person wants notifications, which is their own bell, below.
+  const browserDevice = push.deviceId;
+  useEffect(() => {
+    if (!space) return;
+    // Fails before the space has been entered, and entering sends the same profile anyway.
+    space
+      .updateProfileData({ name: identity.name, color: identity.color, kind: 'user', ...(browserDevice ? { deviceId: browserDevice } : {}) })
+      .catch(() => undefined);
+  }, [space, identity, browserDevice]);
 
   const { agents } = canvas;
   const activeAgent = agents.find((agent) => agent.id === activeAgentId);
@@ -82,20 +96,16 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
     if (activeAgentId && canvas.ready && !activeAgent && !firstPrompts[activeAgentId]) setActiveAgentId(null);
   }, [activeAgentId, activeAgent, canvas.ready, firstPrompts]);
 
-  const push = usePushNotifications(setNotice);
-  // The bell is kept on the canvas: this browser's device id, under this person's client id, while
-  // it is on, and nothing while it is off. An agent reads it there when it finishes a turn, so the
-  // bell as it stands at that moment decides whether this person is notified. The key outlasts the
-  // tab, which is how an agent reaches someone who has gone.
+  // This person's bell is kept on the canvas: the browser's device id, under their client id,
+  // while it is on, and nothing while it is off. An agent reads it there when it finishes a turn,
+  // so the bell as it stands at that moment decides whether this person is notified. The key
+  // outlasts the tab, which is how an agent reaches someone who has gone. Someone else who uses
+  // this browser has a key of their own.
   const { setDevice, ready: canvasReady } = canvas;
-  const lastDevice = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!canvasReady || (push.state !== 'on' && push.state !== 'off')) return;
-    const deviceId = push.state === 'on' ? pushDeviceId() : undefined;
-    // Turning the bell off turns it off for every identity this browser has had on this canvas.
-    setDevice(identity.clientId, deviceId, lastDevice.current);
-    lastDevice.current = deviceId;
-  }, [canvasReady, setDevice, identity.clientId, push.state]);
+    setDevice(identity.clientId, push.state === 'on' ? browserDevice : undefined);
+  }, [canvasReady, setDevice, identity.clientId, push.state, browserDevice]);
   const target: PromptTarget = selectedIds.length > 0 ? { type: 'shapes', shapeIds: selectedIds } : { type: 'canvas' };
 
   const askCanvasAgent = async (text: string) => {
@@ -394,7 +404,7 @@ const NOTIFY_LABEL: Record<Exclude<PushState, 'unsupported'>, string> = {
   blocked: 'Notifications are blocked for this site in your browser settings',
 };
 
-/** Turns push notifications from agents on and off for this browser. */
+/** Turns push notifications from agents on and off for the person using this tab. */
 function NotifyButton({ state, onClick }: { state: Exclude<PushState, 'unsupported'>; onClick(): void }) {
   return (
     <button
