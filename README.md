@@ -7,6 +7,11 @@ people do, and their replies stream to everyone on the canvas.
 
 ## Using the canvas
 
+The canvas first asks for your name, which is what other people and the agents see you by. There is
+no password. The tab keeps who you are over a reload. A new tab asks again, with your last name
+filled in: the same name makes you the same person, and another name makes you someone else, which
+is how to try collaboration in one browser. A link from a notification does not ask.
+
 The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool has a shortcut key.
 
 | Tool | Key | What it does |
@@ -208,10 +213,11 @@ the canvas has a `notify_person` tool, which takes a name and a short message.
 6. **The service worker shows it.** It shows the notification, and on a press opens
    `/?canvas=<id>&agent=<id>&user=<client id>`, which opens that agent's chat. The `user` parameter
    is the client id of the person notified: the new tab takes that identity, with the name and
-   colour the browser remembers for it, and then removes the parameter from the address.
+   colour the browser remembers for it, without asking for a name, and then removes the parameter
+   from the address.
 
 A notification is addressed to a device and not to a client id, because this demo has no login: each
-tab picks its own client id, while a browser has one device registration. With real accounts, give a
+tab can be a different person, while a browser has one device registration. With real accounts, give a
 person the same client id everywhere and publish to `{ clientId }`, which reaches all their devices.
 
 ## Choosing a model
@@ -323,7 +329,7 @@ pnpm dev
 ```
 
 `pnpm dev` starts the Temporal dev server, the worker and the web app. Open
-<http://localhost:5173> in two windows to see collaboration.
+<http://localhost:5173> in two windows, under two names, to see collaboration.
 The Temporal UI is at <http://localhost:8233>: each Ably call the workflow makes is an activity there.
 
 ### Choosing the canvas
@@ -398,8 +404,8 @@ tests/      Unit and integration tests
 
 ## Limits of this demo
 
-- There is no login. The browser picks its own client id, and the token endpoint grants it every
-  canvas. Authenticate the token and prompt endpoints before you use this for anything real.
+- There is no login. A name is all anyone gives, the browser picks its own client id for it, and
+  the token endpoint grants it every canvas. Authenticate the token and prompt endpoints before you use this for anything real.
 - The conversation lives in workflow state, which lasts as long as the Temporal namespace keeps the
   workflow. Terminating a canvas's workflow drops its conversation.
 - Workflow code is changed freely, with no versioning. A workflow started with older code may not

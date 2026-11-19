@@ -10,7 +10,8 @@ import type { StoredConversation } from '../shared/protocol';
 import { Workspace } from './components/Workspace';
 import { loadConversation } from './lib/api';
 import { channelNameForCanvas, currentCanvasId } from './lib/canvas-id';
-import { loadIdentity } from './lib/identity';
+import { NameGate } from './components/NameGate';
+import { createIdentity, type Identity, loadIdentity, suggestedName } from './lib/identity';
 
 // Messages carry the agent's stream, objects carry the canvas.
 const CHANNEL_MODES: ChannelOptions['modes'] = ['SUBSCRIBE', 'OBJECT_SUBSCRIBE', 'OBJECT_PUBLISH'];
@@ -23,8 +24,15 @@ interface Loaded {
 }
 
 export function App() {
-  const identity = useMemo(loadIdentity, []);
   const canvasId = useMemo(currentCanvasId, []);
+  // A tab that is reloaded, or opened from a notification, already knows who it is. Anyone else
+  // says who they are first: nothing connects until then, since the connection carries the client id.
+  const [identity, setIdentity] = useState(loadIdentity);
+  if (!identity) return <NameGate canvasId={canvasId} suggested={suggestedName()} onName={(name) => setIdentity(createIdentity(name))} />;
+  return <CanvasApp identity={identity} canvasId={canvasId} />;
+}
+
+function CanvasApp({ identity, canvasId }: { identity: Identity; canvasId: string }) {
   const channelName = useMemo(() => channelNameForCanvas(canvasId), [canvasId]);
   const [clients, setClients] = useState<{ ably: PubSubClient; spaces: SpacesClient }>();
   const [loaded, setLoaded] = useState<Loaded>();
