@@ -413,3 +413,7 @@ tests/      Unit and integration tests
 - An agent that keeps a goal undoes edits that break it. Ask it to recolour a shape and then
   recolour the shape yourself, and it may change it back, unless its goal was only about that one
   moment. Tell it to stop watching if that is not what you want.
+
+## Licence
+
+Copyright 2026 Ably Real-time Ltd. Licensed under the [Apache License, Version 2.0](LICENSE).
