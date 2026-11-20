@@ -40,8 +40,6 @@ interface Props {
   onAddAgent(agent: { name: string; x: number; y: number; model: string }, job: string): void;
   /** Suggests agents that suit the canvas as it is, for the form that adds an agent. */
   onSuggestAgents(signal: AbortSignal): Promise<AgentSuggestion[]>;
-  /** The selected shapes changed. A message to an agent refers to them. */
-  onSelectionChange(shapeIds: string[]): void;
 }
 
 /** The selected shapes being moved together with the select tool. */
@@ -124,7 +122,7 @@ function draftBounds(draft: Draft): Pick<Shape, 'x' | 'y' | 'width' | 'height' |
   };
 }
 
-export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, onSuggestAgents, onSelectionChange }: Props) {
+export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, onSuggestAgents }: Props) {
   const { canvas, agents, ready, addShape, updateShape, updateShapes, removeShape, removeShapes, moveAgent } = api;
   const svgRef = useRef<SVGSVGElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -180,11 +178,6 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
   /** The one selected shape, when exactly one is selected: it gets the resize handles. */
   const singleShape = selectedShapes.length === 1 && selectedIds.length === 1 ? selectedShapes[0] : undefined;
   const editingShape = findShape(editingId);
-
-  // Tell the workspace what is selected, so a message to an agent can refer to it.
-  useEffect(() => {
-    onSelectionChange(tool === 'select' ? selectedIds : []);
-  }, [selectedIds, tool, onSelectionChange]);
 
   /** Ends in-place editing. Text with no words is removed, since nobody could see or select it. */
   const finishEditing = () => {
@@ -546,7 +539,6 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
                 key={stored.id}
                 shape={positioned(stored)}
                 selected={tool === 'select' && selectedIds.includes(stored.id)}
-                aiHighlight={false}
                 cursor={tool === 'select' ? 'grab' : undefined}
                 editing={editingId === stored.id}
               />
@@ -610,7 +602,7 @@ export function Canvas({ api, identity, activeAgentId, onOpenAgent, onAddAgent, 
 
             {draftShape && (
               <g opacity={0.6} pointerEvents="none" data-testid="draft-shape">
-                <ShapeView shape={draftShape} selected={false} aiHighlight={false} />
+                <ShapeView shape={draftShape} selected={false} />
               </g>
             )}
 

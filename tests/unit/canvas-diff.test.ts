@@ -78,7 +78,6 @@ describe('summariseChanges', () => {
 
 describe('what an agent on the canvas goes by', () => {
   const state = parseCanvas({ shape_a1: { kind: 'triangle', x: 1, y: 2, width: 30, height: 40, color: '#3b82f6', z: 1 } });
-  const user = { clientId: 'user-abc123', name: 'Tess' };
   const pixel = { name: 'Pixel', embodied: true, job: 'Whenever you find a blue triangle, hoard it in the bottom left corner.' };
 
   it('puts the job in the system prompt, where it stays in view however long the chat gets', () => {
@@ -105,7 +104,6 @@ describe('what an agent on the canvas goes by', () => {
       {
         id: 'p',
         text: 'Noticed a change',
-        target: { type: 'canvas' },
         user: CANVAS_OBSERVER,
         trigger: 'change',
         changes: ['A thing was added.'],
@@ -117,14 +115,7 @@ describe('what an agent on the canvas goes by', () => {
     expect(request).toContain('"id":"a1"');
     expect(request).toContain('Decide what this asks of you, going by your job and by this conversation.');
     expect(request).toContain('If it asks nothing, say so in one short sentence and call no tools.');
-    expect(request).not.toContain('asks about the whole canvas');
-  });
-
-  it('says where a new agent was put without making that the place to work', () => {
-    const request = buildUserPrompt({ id: 'p', text: 'Play tic-tac-toe with me.', target: { type: 'point', x: 120, y: 120 }, user }, state);
-    expect(request).toContain('Tess has just added you to the canvas, and put you at x=120, y=120.');
-    expect(request).toContain('It does not say where to work');
-    expect(request).toContain('Tess gave you this job:');
+    expect(request).not.toContain('asks:');
   });
 
   it('tells an agent that changed nothing in a step that it made no change to the canvas', () => {

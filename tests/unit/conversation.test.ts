@@ -8,7 +8,6 @@ const action = (toolCallId: string, ok = true): ActionEvent => ({ turnId: 't1', 
 const turn = (overrides: Partial<StoredTurn> = {}): StoredTurn => ({
   id: 't1',
   user: { clientId: 'user-abc123', name: 'Tess' },
-  target: { type: 'canvas' },
   prompt: 'make it red',
   replies: ['On it.', 'Done.'],
   actions: [action('call-1')],
@@ -94,7 +93,7 @@ describe('feed', () => {
   it('builds a turn from live messages alone, in the order turns started', () => {
     const state = apply(
       EMPTY_FEED,
-      { type: 'prompt', id: 'local', text: 'typed here', user: { clientId: 'user-me', name: 'Me' }, target: { type: 'canvas' } },
+      { type: 'prompt', id: 'local', text: 'typed here', user: { clientId: 'user-me', name: 'Me' } },
       { type: 'turn', event: { turnId: 'other', status: 'started' } },
       { type: 'prompt', id: 'other', text: 'from someone else' },
       { type: 'step', turnId: 'local', step: 0, text: 'Hello' },

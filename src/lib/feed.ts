@@ -5,12 +5,11 @@
  * Every action is idempotent. The channel rewind can deliver a message that the stored
  * conversation already accounts for, and applying it again must change nothing.
  */
-import type { ActionEvent, PromptTarget, PromptUser, StoredConversation, TurnEvent } from '../../shared/protocol';
+import type { ActionEvent, PromptUser, StoredConversation, TurnEvent } from '../../shared/protocol';
 
 export interface Turn {
   id: string;
   user?: PromptUser;
-  target?: PromptTarget;
   prompt?: string;
   /** The reply so far, across the turn's model steps. */
   reply: string;
@@ -22,7 +21,7 @@ export interface Turn {
 }
 
 export type FeedAction =
-  | { type: 'prompt'; id: string; text: string; user?: PromptUser; target?: PromptTarget; trigger?: 'change' }
+  | { type: 'prompt'; id: string; text: string; user?: PromptUser; trigger?: 'change' }
   | { type: 'step'; turnId: string; step: number; text: string }
   | { type: 'action'; event: ActionEvent }
   | { type: 'turn'; event: TurnEvent };
@@ -60,7 +59,6 @@ export function feedFromStored(conversation: StoredConversation): FeedState {
     state.turns[stored.id] = {
       id: stored.id,
       user: stored.user,
-      target: stored.target,
       prompt: stored.prompt,
       reply: joinSteps(steps),
       actions: stored.actions,
@@ -86,7 +84,6 @@ export function reduceFeed(state: FeedState, action: FeedAction): FeedState {
         ...turn,
         prompt: action.text,
         user: action.user ?? turn.user,
-        target: action.target ?? turn.target,
         trigger: action.trigger ?? turn.trigger,
       };
       break;

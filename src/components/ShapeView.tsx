@@ -5,21 +5,18 @@ interface Props {
   shape: Shape;
   /** Selected with the select tool. */
   selected: boolean;
-  /** Hovered or targeted with the AI tool. */
-  aiHighlight: boolean;
   cursor?: string;
   /** The shape's words are being edited in place, so the editor shows them instead. */
   editing?: boolean;
 }
 
 /** Draws one shape. The canvas handles pointer events, and finds the shape by `data-shape-id`. */
-export function ShapeView({ shape, selected, aiHighlight, cursor, editing = false }: Props) {
+export function ShapeView({ shape, selected, cursor, editing = false }: Props) {
   const { x, y, width, height, color } = shape;
   const common = {
     fill: color,
-    stroke: aiHighlight ? '#a855f7' : selected ? '#2563eb' : 'rgba(15, 23, 42, 0.18)',
-    strokeWidth: aiHighlight || selected ? 3 : 1,
-    strokeDasharray: aiHighlight ? '7 5' : undefined,
+    stroke: selected ? '#2563eb' : 'rgba(15, 23, 42, 0.18)',
+    strokeWidth: selected ? 3 : 1,
     style: { transition: 'fill 250ms ease' },
   };
 
@@ -32,10 +29,10 @@ export function ShapeView({ shape, selected, aiHighlight, cursor, editing = fals
         <>
           {/* A wide, invisible stroke, so a thin line is easy to press. */}
           <line {...ends} stroke="transparent" strokeWidth={LINE_THICKNESS + 14} pointerEvents="stroke" />
-          {(selected || aiHighlight) && (
+          {selected && (
             <line
               {...ends}
-              stroke={aiHighlight ? '#a855f7' : '#2563eb'}
+              stroke="#2563eb"
               strokeWidth={LINE_THICKNESS + 6}
               strokeOpacity={0.35}
               pointerEvents="none"
@@ -57,9 +54,6 @@ export function ShapeView({ shape, selected, aiHighlight, cursor, editing = fals
             width={width}
             height={height}
             fill="transparent"
-            stroke={aiHighlight ? '#a855f7' : 'none'}
-            strokeWidth={2}
-            strokeDasharray="7 5"
           />
           {!editing && (
             <text
@@ -111,7 +105,6 @@ export function ShapeView({ shape, selected, aiHighlight, cursor, editing = fals
       data-x={shape.x}
       data-y={shape.y}
       data-selected={selected}
-      data-ai-highlight={aiHighlight}
       style={{ cursor }}
     >
       {outline}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useSpace } from '@ably/spaces/react';
 import type { AgentActor } from '../../shared/canvas';
 import { CANVAS_AGENT_NAME, isValidAgentId } from '../../shared/config';
-import type { PromptInput, PromptTarget, StoredConversation } from '../../shared/protocol';
+import type { PromptInput, StoredConversation } from '../../shared/protocol';
 import { useAgentFeed } from '../hooks/useAgentFeed';
 import { useCanvas } from '../hooks/useCanvas';
 import { matchesQuery, useMediaQuery, WIDE_QUERY } from '../hooks/useMediaQuery';
@@ -38,7 +38,6 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
   );
   /** The agent whose chat is open. Null is the canvas's own agent, which has no sprite. */
   const [activeAgentId, setActiveAgentId] = useState<string | null>(agentFromUrl);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   /** The jobs this browser has just given to new agents, to show in their chats at once. */
   const [firstPrompts, setFirstPrompts] = useState<Record<string, PromptInput>>({});
   /** In a wide window the chat drawer sits beside the canvas. In a narrow one it covers the canvas. */
@@ -106,10 +105,9 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
     if (!canvasReady || (push.state !== 'on' && push.state !== 'off')) return;
     setDevice(identity.clientId, push.state === 'on' ? browserDevice : undefined);
   }, [canvasReady, setDevice, identity.clientId, push.state, browserDevice]);
-  const target: PromptTarget = selectedIds.length > 0 ? { type: 'shapes', shapeIds: selectedIds } : { type: 'canvas' };
 
   const askCanvasAgent = async (text: string) => {
-    const prompt: PromptInput = { id: crypto.randomUUID(), text, target, user: promptUser(identity) };
+    const prompt: PromptInput = { id: crypto.randomUUID(), text, user: promptUser(identity) };
     canvasFeed.addLocalPrompt(prompt);
     try {
       await sendPrompt(canvasId, prompt);
@@ -130,8 +128,8 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
         status: 'thinking',
         statusText: 'Getting started',
       };
-      // The job is about where the agent stands, and becomes the first message of its chat.
-      const job: PromptInput = { id: crypto.randomUUID(), text: jobText, target: { type: 'point', x: agent.x, y: agent.y }, user: promptUser(identity) };
+      // The job becomes the first message of the agent's chat.
+      const job: PromptInput = { id: crypto.randomUUID(), text: jobText, user: promptUser(identity) };
       canvas.addAgent(agent);
       setFirstPrompts((previous) => ({ ...previous, [agent.id]: job }));
       // In a narrow window the drawer would cover the new agent, so its chat waits behind the chat button.
@@ -235,7 +233,6 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
             onOpenAgent={openAgent}
             onAddAgent={createAgent}
             onSuggestAgents={(signal) => suggestAgents(canvasId, agents.map((existing) => existing.name), signal)}
-            onSelectionChange={setSelectedIds}
           />
         </main>
 
@@ -329,8 +326,6 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
                 agent={activeAgent}
                 identity={identity}
                 firstPrompt={firstPrompts[activeAgent.id]}
-                target={target}
-                selectedCount={selectedIds.length}
                 onError={setNotice}
               />
             </>
@@ -356,7 +351,6 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
                 emptyHint="Ask the canvas agent about the canvas here. To put an agent on the canvas itself, choose Ask AI in the toolbar and click where it should stand. Everyone sees the requests, the replies and the edits as they happen."
                 placeholder="Ask about the canvas…"
                 starters={STARTERS}
-                selectedCount={selectedIds.length}
                 onAsk={askCanvasAgent}
               />
             </>

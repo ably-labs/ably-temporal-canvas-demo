@@ -99,39 +99,7 @@ export function buildUserPrompt(prompt: PromptInput, canvas: CanvasSnapshot): st
     ].join('\n');
   }
 
-  const { target, user } = prompt;
-  const selected = target.type === 'shapes' ? target.shapeIds : [];
-  let context: string;
-  if (selected.length > 0) {
-    const found = selected.flatMap((id) => canvas.shapes.filter((shape) => shape.id === id));
-    const missing = selected.length - found.length;
-    const gone = missing === 0 ? '' : ` (${missing} more ${missing === 1 ? 'has' : 'have'} since been deleted)`;
-    if (found.length === 0) {
-      context = `${user.name} selected ${selected.length === 1 ? 'a shape that has' : 'shapes that have'} since been deleted and asks:`;
-    } else if (found.length === 1) {
-      const [shape] = found;
-      context = `${user.name} selected the shape with id "${shape.id}" (a ${shape.color} ${shape.kind})${gone} and asks:`;
-    } else {
-      const list = found.map((shape) => `"${shape.id}" (a ${shape.color} ${shape.kind})`).join(', ');
-      context = `${user.name} selected ${found.length} shapes, with ids ${list}${gone}. The request is about all of them. ${user.name} asks:`;
-    }
-  } else if (target.type === 'point') {
-    // The job of an agent that has just been put on the canvas. Where it was put is not where to work.
-    context = [
-      `${user.name} has just added you to the canvas, and put you at x=${target.x}, y=${target.y}.`,
-      'Where you stand is only where you were put. It does not say where to work: work where the things your job is about are.',
-      `${user.name} gave you this job:`,
-    ].join(' ');
-  } else {
-    context = `${user.name} asks about the whole canvas:`;
-  }
-  return [
-    'The canvas right now, before you make any change:',
-    describeCanvas(canvas),
-    '',
-    context,
-    prompt.text,
-  ].join('\n');
+  return ['The canvas right now, before you make any change:', describeCanvas(canvas), '', `${prompt.user.name} asks:`, prompt.text].join('\n');
 }
 
 /**

@@ -89,7 +89,7 @@ export function createActivities({ pool, objectIds, resolveModel, watcher, signa
         const message: UIMessage = {
           id: prompt.id,
           role: 'user',
-          metadata: { user: prompt.user, target: prompt.target, ...(prompt.trigger ? { trigger: prompt.trigger } : {}) },
+          metadata: { user: prompt.user, ...(prompt.trigger ? { trigger: prompt.trigger } : {}) },
           parts: [{ type: 'text', text: prompt.text }],
         };
         // The workflow stores the serial, so a client that loads now rewinds to just after the prompt.

@@ -5,13 +5,6 @@
 
 import { isAgentModel } from './models.js';
 
-/** What the user pointed at when they asked the agent for something. */
-export type PromptTarget =
-  /** One or more selected shapes. */
-  | { type: 'shapes'; shapeIds: string[] }
-  | { type: 'point'; x: number; y: number }
-  | { type: 'canvas' };
-
 export interface PromptUser {
   clientId: string;
   name: string;
@@ -21,7 +14,6 @@ export interface PromptUser {
 export interface PromptInput {
   id: string;
   text: string;
-  target: PromptTarget;
   user: PromptUser;
   /**
    * Set by an agent's workflow, never by a browser, when the turn is the agent looking at a change
@@ -68,8 +60,6 @@ export interface AddAgentBody {
   job: PromptInput;
 }
 
-export const MAX_TARGET_SHAPES = 50;
-
 /** Published by the workflow, through the Temporal plugin, after it applies one tool call. */
 export interface ActionEvent {
   turnId: string;
@@ -93,7 +83,6 @@ export interface TurnEvent {
 export interface StoredTurn {
   id: string;
   user: PromptUser;
-  target: PromptTarget;
   prompt: string;
   /** The reply text of each finished model step, by step index. */
   replies: string[];
@@ -137,20 +126,9 @@ export function validatePrompt(value: unknown): PromptInput {
   if (!user || typeof user.clientId !== 'string' || typeof user.name !== 'string') {
     throw new Error('prompt.user is invalid');
   }
-  const target = prompt.target;
-  let cleanTarget: PromptTarget;
-  if (target?.type === 'shapes' && Array.isArray(target.shapeIds)) {
-    const shapeIds = [...new Set(target.shapeIds.filter((id): id is string => typeof id === 'string' && id.length <= 24))];
-    cleanTarget = shapeIds.length > 0 ? { type: 'shapes', shapeIds: shapeIds.slice(0, MAX_TARGET_SHAPES) } : { type: 'canvas' };
-  } else if (target?.type === 'point' && Number.isFinite(target.x) && Number.isFinite(target.y)) {
-    cleanTarget = { type: 'point', x: Math.round(target.x), y: Math.round(target.y) };
-  } else {
-    cleanTarget = { type: 'canvas' };
-  }
   return {
     id: prompt.id,
     text: prompt.text.trim(),
-    target: cleanTarget,
     user: {
       clientId: user.clientId.slice(0, 64),
       name: user.name.slice(0, 40),

@@ -60,8 +60,6 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
 - **Each agent has its own model.** Pick it when you add an agent, or change it at the top of an
   agent's chat, the Canvas Agent's included. The choice applies from the agent's next model call.
   The models are Anthropic's, listed in `shared/models.ts`.
-- **A message refers to the selected shapes.** With shapes selected, the chat box says so, and the
-  agent is told which shapes you mean.
 
 ## What uses what
 
@@ -121,9 +119,8 @@ Nothing else is kept for an agent, and nothing but the model decides what it doe
 LiveObjects holds only what it takes to draw it: its name, colour, position and status.
 
 The model is given the canvas as a list of shapes with coordinates, at the start of each turn and
-again after its own changes. The first message also says where the agent was put, and that this is
-not where to work. An agent is put on an empty spot, and "asked at x, y to play tic-tac-toe" reads
-as "set up a game at x, y".
+again after its own changes. A message carries its words and who sent it, and nothing else: it does
+not say which shapes are selected, or where an agent was put.
 
 ## How agents react to the canvas
 

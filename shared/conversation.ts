@@ -38,7 +38,6 @@ export function snapshotConversation(conversation: StoredConversation): StoredCo
     turns: conversation.turns.map((turn) => ({
       ...turn,
       user: { ...turn.user },
-      target: { ...turn.target },
       replies: [...turn.replies],
       actions: turn.actions.map((action) => ({ ...action })),
     })),

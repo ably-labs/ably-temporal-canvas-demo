@@ -27,7 +27,6 @@ describe('starters', () => {
     const prompt = validatePrompt({
       id: 'starter-0001',
       text: starter.prompt,
-      target: { type: 'canvas' },
       user: { clientId: 'user-1', name: 'Tess' },
     });
     expect(prompt.text).toBe(starter.prompt);

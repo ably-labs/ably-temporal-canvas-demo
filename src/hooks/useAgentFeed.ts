@@ -22,7 +22,6 @@ import { usePubSubClient } from '@ably/pubsub-device/react';
 import { ACTION_MESSAGE_NAME, TURN_MESSAGE_NAME } from '../../shared/config';
 import type {
   ActionEvent,
-  PromptTarget,
   PromptUser,
   StoredConversation,
   StreamHeaders,
@@ -39,7 +38,7 @@ const textOf = (message: UIMessage): string =>
 export interface AgentFeed {
   turns: Turn[];
   /** Shows a prompt at once, before the channel echoes it back. */
-  addLocalPrompt(prompt: { id: string; text: string; user: PromptUser; target: PromptTarget }): void;
+  addLocalPrompt(prompt: { id: string; text: string; user: PromptUser }): void;
   markFailed(turnId: string, error: string): void;
 }
 
@@ -84,13 +83,12 @@ export function useAgentFeed(channelName: string, stored: StoredConversation, op
       if (!event) return;
       const headers = (message.extras?.headers ?? {}) as Partial<StreamHeaders>;
       if (event.type === 'user-message') {
-        const metadata = event.message.metadata as { user?: PromptUser; target?: PromptTarget; trigger?: 'change' } | undefined;
+        const metadata = event.message.metadata as { user?: PromptUser; trigger?: 'change' } | undefined;
         dispatch({
           type: 'prompt',
           id: event.message.id,
           text: textOf(event.message as UIMessage),
           user: metadata?.user,
-          target: metadata?.target,
           trigger: metadata?.trigger,
         });
         return;

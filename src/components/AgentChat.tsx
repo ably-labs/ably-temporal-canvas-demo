@@ -4,7 +4,7 @@
  */
 import { useEffect, useState } from 'react';
 import type { AgentActor } from '../../shared/canvas';
-import type { PromptInput, PromptTarget, StoredConversation } from '../../shared/protocol';
+import type { PromptInput, StoredConversation } from '../../shared/protocol';
 import { useAgentFeed } from '../hooks/useAgentFeed';
 import { channelNameForAgent } from '../lib/agents';
 import { loadConversation, sendPrompt } from '../lib/api';
@@ -18,8 +18,6 @@ interface Props {
   identity: Identity;
   /** The job this browser has just given the agent, shown before the agent's channel echoes it. */
   firstPrompt?: PromptInput;
-  target: PromptTarget;
-  selectedCount: number;
   onError(message: string): void;
 }
 
@@ -43,7 +41,7 @@ export function AgentChat(props: Props) {
   return <LoadedChat {...props} stored={stored} />;
 }
 
-function LoadedChat({ canvasId, agent, identity, firstPrompt, target, selectedCount, onError, stored }: Props & { stored: StoredConversation }) {
+function LoadedChat({ canvasId, agent, identity, firstPrompt, onError, stored }: Props & { stored: StoredConversation }) {
   const feed = useAgentFeed(channelNameForAgent(canvasId, agent.id), stored, { ownsChannel: true });
   const { addLocalPrompt } = feed;
 
@@ -54,12 +52,7 @@ function LoadedChat({ canvasId, agent, identity, firstPrompt, target, selectedCo
   }, []);
 
   const ask = async (text: string) => {
-    const prompt: PromptInput = {
-      id: crypto.randomUUID(),
-      text,
-      target,
-      user: promptUser(identity),
-    };
+    const prompt: PromptInput = { id: crypto.randomUUID(), text, user: promptUser(identity) };
     feed.addLocalPrompt(prompt);
     try {
       await sendPrompt(canvasId, prompt, agent.id);
@@ -75,7 +68,6 @@ function LoadedChat({ canvasId, agent, identity, firstPrompt, target, selectedCo
       turns={feed.turns}
       emptyHint={`${agent.name} has not been asked anything yet.`}
       placeholder={`Message ${agent.name}…`}
-      selectedCount={selectedCount}
       onAsk={ask}
     />
   );

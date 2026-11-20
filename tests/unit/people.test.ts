@@ -157,7 +157,7 @@ describe('what an agent is told about notifications', () => {
 });
 
 describe('who a request is from', () => {
-  const prompt = { id: 'prompt-0001', text: 'Hello', target: { type: 'canvas' }, user: { clientId: 'user-tess', name: 'Tess' } };
+  const prompt = { id: 'prompt-0001', text: 'Hello', user: { clientId: 'user-tess', name: 'Tess' } };
 
   it('carries a client id and a name, and nothing else', () => {
     expect(validatePrompt({ ...prompt, user: { ...prompt.user, deviceId: '01HZX3K9Q2M4N6P8R0T2V4W6Y8' } }).user).toEqual(prompt.user);

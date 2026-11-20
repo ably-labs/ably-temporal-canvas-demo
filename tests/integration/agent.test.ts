@@ -133,7 +133,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     const prompt: PromptInput = {
       id: randomUUID(),
       text,
-      target: { type: 'shapes', shapeIds: [seedShape.id] },
       user: options.user ?? { clientId: 'user-test0001', name: 'Tess' },
     };
 
@@ -274,7 +273,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       id: prompt.id,
       prompt: 'Make it red and add a circle',
       user: { name: 'Tess' },
-      target: { type: 'shapes', shapeIds: [seedShape.id] },
       replies: ['On it.', 'I made the rectangle red and added a green circle.'],
       status: 'completed',
     });
@@ -491,7 +489,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     });
     const running = run();
     const user = { clientId: 'user-test0001', name: 'Tess' };
-    const job: PromptInput = { id: randomUUID(), text: 'Keep every rectangle red.', target: { type: 'point', x: agent.x, y: agent.y }, user };
+    const job: PromptInput = { id: randomUUID(), text: 'Keep every rectangle red.', user };
 
     try {
       // Adding an agent signals the canvas's workflow, which starts the agent as a child.
@@ -519,7 +517,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       const firstStep = JSON.stringify(calls()[0].prompt);
       expect(firstStep).toContain('You are Pixel');
       expect(firstStep).toContain('Your job, as it was given to you when you were added to the canvas: Keep every rectangle red.');
-      expect(firstStep).toContain('has just added you to the canvas');
+      expect(firstStep).toContain('Tess asks:');
       // What the agent goes by is kept by its workflow. Its sprite holds only what it takes to draw it.
       expect(Object.keys((await object.get() as Record<string, Record<string, unknown>>)[agentKey(agent.id)]).sort()).toEqual(['color', 'name', 'status', 'statusText', 'x', 'y']);
 
@@ -553,7 +551,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
         ((await handle.describe()).raw.pendingActivities ?? []).filter((activity) => activity.activityType?.name === 'watchCanvas').length;
       expect(await watches(parent)).toBe(1);
       expect(await watches(child)).toBe(0);
-      await child.signal('prompt', { id: randomUUID(), text: 'Anything else?', target: { type: 'canvas' }, user });
+      await child.signal('prompt', { id: randomUUID(), text: 'Anything else?', user });
       await expect.poll(async () => (await childState())?.completedTurns, { timeout: 60_000, interval: 250 }).toBe(2);
       // The job stays in what the model is shown.
       expect(JSON.stringify(calls()[2].prompt)).toContain('Keep every rectangle red.');
@@ -632,7 +630,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       taskQueue,
     });
     const running = run();
-    const job: PromptInput = { id: randomUUID(), text: jobText, target: { type: 'point', x: agent.x, y: agent.y }, user };
+    const job: PromptInput = { id: randomUUID(), text: jobText, user };
     const parent = await env.client.workflow.signalWithStart(CANVAS_WORKFLOW_TYPE, {
       workflowId,
       taskQueue,
@@ -744,7 +742,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     const ask = (text: string) =>
       env.client.workflow
         .getHandle(agentWorkflowId(setup.canvasId, 'ag3nt001'))
-        .signal('prompt', { id: randomUUID(), text, target: { type: 'canvas' }, user: tess } satisfies PromptInput);
+        .signal('prompt', { id: randomUUID(), text, user: tess } satisfies PromptInput);
     const notified = async (turn: number) =>
       (await setup.childState())!.conversation.turns[turn].actions.filter((action) => action.tool === 'notify_person').map((action) => action.summary);
     try {
@@ -882,7 +880,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       await env.client.workflow.getHandle(agentWorkflowId(setup.canvasId, 'ag3nt001')).signal('prompt', {
         id: randomUUID(),
         text: 'Tell me when you are done.',
-        target: { type: 'canvas' },
         user: { clientId: 'user-omar00000001', name: 'Omar' },
       } satisfies PromptInput);
       await setup.turnsDone(2);
@@ -952,7 +949,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       // A turn in which it did nothing is left out of what the model is shown later.
       await env.client.workflow
         .getHandle(agentWorkflowId(setup.canvasId, 'ag3nt001'))
-        .signal('prompt', { id: randomUUID(), text: 'What have you done so far?', target: { type: 'canvas' }, user: tess } satisfies PromptInput);
+        .signal('prompt', { id: randomUUID(), text: 'What have you done so far?', user: tess } satisfies PromptInput);
       await setup.turnsDone(4);
       const asked = JSON.stringify(calls()[4].prompt);
       expect(asked).toContain('It is in the corner now.');
@@ -1016,7 +1013,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
         path: agentKey(id),
         mapCreate: { semantics: 'lww', entries: { name: { data: { string: name } }, x: { data: { number: 600 } }, y: { data: { number: y } } } },
       });
-      const job: PromptInput = { id: randomUUID(), text: `Play the game with the ${name} piece.`, target: { type: 'point', x: 600, y }, user };
+      const job: PromptInput = { id: randomUUID(), text: `Play the game with the ${name} piece.`, user };
       await env.client.workflow.signalWithStart(CANVAS_WORKFLOW_TYPE, {
         workflowId,
         taskQueue,
@@ -1217,7 +1214,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
         path: agentKey(id),
         mapCreate: { semantics: 'lww', entries: { name: { data: { string: name } }, x: { data: { number: 100 } }, y: { data: { number: y } } } },
       });
-      const job: PromptInput = { id: randomUUID(), text: jobText, target: { type: 'point', x: 100, y }, user };
+      const job: PromptInput = { id: randomUUID(), text: jobText, user };
       await env.client.workflow.signalWithStart(CANVAS_WORKFLOW_TYPE, {
         workflowId,
         taskQueue,

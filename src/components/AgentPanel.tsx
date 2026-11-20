@@ -8,21 +8,12 @@ interface Props {
   /** Shown before anything has been said. */
   emptyHint: ReactNode;
   placeholder: string;
-  /** How many shapes are selected. A message refers to them. */
-  selectedCount: number;
   /** Ready-made requests, offered as buttons above the message box. Pressing one sends it. */
   starters?: readonly Starter[];
   onAsk(text: string): void;
 }
 
-function targetLabel(turn: Turn): string {
-  const { target } = turn;
-  if (target?.type === 'shapes') return target.shapeIds.length === 1 ? 'about a shape' : `about ${target.shapeIds.length} shapes`;
-  if (target?.type === 'point') return 'at a point';
-  return 'about the canvas';
-}
-
-export function AgentPanel({ turns, emptyHint, placeholder, selectedCount, starters, onAsk }: Props) {
+export function AgentPanel({ turns, emptyHint, placeholder, starters, onAsk }: Props) {
   const [text, setText] = useState('');
   const end = useRef<HTMLDivElement>(null);
   const last = turns.at(-1);
@@ -59,9 +50,7 @@ export function AgentPanel({ turns, emptyHint, placeholder, selectedCount, start
               </div>
             ) : (
               <div className="ml-6 rounded-2xl rounded-tr-sm bg-slate-900 px-3 py-2 text-sm text-white">
-                <p className="mb-0.5 text-[11px] font-medium text-slate-300">
-                  {turn.user?.name ?? 'Someone'} · {targetLabel(turn)}
-                </p>
+                <p className="mb-0.5 text-[11px] font-medium text-slate-300">{turn.user?.name ?? 'Someone'}</p>
                 <p data-testid="turn-prompt">{turn.prompt ?? '…'}</p>
               </div>
             )}
@@ -122,12 +111,6 @@ export function AgentPanel({ turns, emptyHint, placeholder, selectedCount, start
               ))}
             </div>
           </div>
-        )}
-        {selectedCount > 0 && (
-          <p className="mb-2 inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-1 text-xs text-blue-800" data-testid="target-chip">
-            <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
-            About the {selectedCount === 1 ? 'selected shape' : `${selectedCount} selected shapes`}
-          </p>
         )}
         <div className="flex gap-2">
           <input

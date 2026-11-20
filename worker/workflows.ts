@@ -580,7 +580,6 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     const prompt: PromptInput = {
       id: uuid4(),
       text: summariseChanges(changes),
-      target: { type: 'canvas' },
       user: CANVAS_OBSERVER,
       trigger: 'change',
       changes,
@@ -673,7 +672,6 @@ async function runTurn(context: TurnContext, prompt: PromptInput, conversation: 
     id: turnId,
     // How to reach the person's browser is the agent's to know, and not for the chat everyone reads.
     user: { clientId: prompt.user.clientId, name: prompt.user.name },
-    target: prompt.target,
     prompt: prompt.text,
     replies: [],
     actions: [],

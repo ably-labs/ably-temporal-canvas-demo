@@ -247,17 +247,13 @@ describe('choosing the canvas', () => {
 describe('validatePrompt', () => {
   const base = { id: 'abcdef12-3456', text: '  make it red  ', user: { clientId: 'user-abc123', name: 'Tess' } };
 
-  it('trims the text and normalises the target', () => {
-    expect(validatePrompt({ ...base, target: { type: 'point', x: 10.6, y: 20.2 } })).toMatchObject({
+  it('trims the text, and keeps only what a prompt is made of', () => {
+    // A browser cannot set what only an agent's workflow may, or anything else.
+    expect(validatePrompt({ ...base, trigger: 'change', target: { type: 'shapes', shapeIds: ['a1'] } })).toEqual({
+      id: base.id,
       text: 'make it red',
-      target: { type: 'point', x: 11, y: 20 },
+      user: base.user,
     });
-    expect(validatePrompt({ ...base, target: { type: 'shapes', shapeIds: ['a1', 'b2', 'a1', 7] } }).target).toEqual({
-      type: 'shapes',
-      shapeIds: ['a1', 'b2'],
-    });
-    expect(validatePrompt({ ...base, target: { type: 'shapes', shapeIds: [] } }).target).toEqual({ type: 'canvas' });
-    expect(validatePrompt({ ...base, target: { type: 'nonsense' } }).target).toEqual({ type: 'canvas' });
   });
 
   it('rejects a prompt with no text, no user or a bad id', () => {
@@ -272,8 +268,7 @@ describe('validatePrompt', () => {
 describe('agent prompts', () => {
   const canvas = parseCanvas({ shape_a1: { kind: 'ellipse', x: 1, y: 2, width: 30, height: 40, color: '#ef4444', z: 1 } });
   const user = { clientId: 'user-abc123', name: 'Tess' };
-  const ask = (target: Parameters<typeof buildUserPrompt>[0]['target']) =>
-    buildUserPrompt({ id: 'p', text: 'make it blue', user, target }, canvas);
+  const ask = () => buildUserPrompt({ id: 'p', text: 'make it blue', user }, canvas);
 
   it('keeps the canvas out of the system prompt, which holds instructions only', () => {
     const system = buildSystemPrompt(['Tess', 'Omar']);
@@ -284,31 +279,13 @@ describe('agent prompts', () => {
     expect(buildSystemPrompt([])).not.toContain('People on the canvas');
   });
 
-  it('gives the request with the canvas as it is before any change', () => {
-    const request = ask({ type: 'canvas' });
+  it('gives the request with the canvas as it is before any change, and says who asks', () => {
+    const request = ask();
     expect(request).toContain('before you make any change');
     expect(request).toContain('"id":"a1"');
     expect(request).toContain('"width":30');
+    expect(request).toContain('Tess asks:\nmake it blue');
     expect(request.indexOf('"id":"a1"')).toBeLessThan(request.indexOf('make it blue'));
-  });
-
-  it('says what the user selected or pointed at', () => {
-    expect(ask({ type: 'shapes', shapeIds: ['a1'] })).toContain('selected the shape with id "a1" (a #ef4444 ellipse)');
-    expect(ask({ type: 'shapes', shapeIds: ['gone'] })).toContain('since been deleted');
-    expect(ask({ type: 'point', x: 40, y: 50 })).toContain('x=40, y=50');
-    expect(ask({ type: 'canvas' })).toContain('whole canvas');
-  });
-
-  it('lists every selected shape, and says the request is about all of them', () => {
-    const two = parseCanvas({
-      shape_a1: { kind: 'ellipse', x: 1, y: 2, width: 30, height: 40, color: '#ef4444', z: 1 },
-      shape_b2: { kind: 'rectangle', x: 5, y: 6, width: 30, height: 40, color: '#22c55e', z: 2 },
-    });
-    const request = buildUserPrompt({ id: 'p', text: 'align them', user, target: { type: 'shapes', shapeIds: ['a1', 'b2', 'gone'] } }, two);
-    expect(request).toContain('selected 2 shapes');
-    expect(request).toContain('"a1" (a #ef4444 ellipse), "b2" (a #22c55e rectangle)');
-    expect(request).toContain('1 more has since been deleted');
-    expect(request).toContain('about all of them');
   });
 
   it('tells an agent on the canvas who it is and what its job is', () => {
