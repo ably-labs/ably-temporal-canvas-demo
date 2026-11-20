@@ -18,11 +18,12 @@
  *   3. The tool results go back to the model for the next step, until it answers with text.
  *
  * An agent on the canvas also acts without being asked. It restates its job as a standing goal:
- * the state of the canvas the job is there to bring about. For as long as it is on the canvas it
- * runs an activity that subscribes to the canvas's LiveObjects state and signals the workflow when
- * the shapes change, whoever changed them. The agent then reads the canvas, works out what changed
- * since it last looked, and asks the model whether the canvas still meets its goal. Only if it
- * does not does the agent take a turn. It keeps notes about its own state between turns.
+ * the state of the canvas the job is there to bring about. While a canvas has agents on it, the
+ * canvas's workflow runs one activity that subscribes to the canvas's LiveObjects state and
+ * signals that workflow when the shapes change, whoever changed them. The canvas's workflow passes
+ * the signal on to each agent. The agent then reads the canvas, works out what changed since it
+ * last looked, and asks the model whether the canvas still meets its goal. Only if it does not
+ * does the agent take a turn. It keeps notes about its own state between turns.
  *
  * Each workflow is also its conversation's store. It keeps each turn's prompt, reply and actions,
  * with the channel serial of the last message they account for. A client reads them with the
@@ -137,7 +138,8 @@ export interface CanvasWorkflowInput {
   channelTemplate?: string;
   /**
    * How long the workflow waits for another prompt before it completes. Unset, it waits for good:
-   * the workflow holds the conversation, and an idle workflow costs nothing to keep.
+   * the workflow holds the conversation, and an idle workflow costs nothing to keep. A workflow
+   * with agents on its canvas does not complete: it is their watch on the canvas.
    */
   idleTimeoutMs?: number;
   /** Carried across continue-as-new. */
@@ -208,9 +210,9 @@ export const promptSignal = defineSignal<[PromptInput]>('prompt');
 export const addAgentSignal = defineSignal<[AddAgentInput]>('addAgent');
 export const removeAgentSignal = defineSignal<[string]>('removeAgent');
 /**
- * The shapes or the background of the canvas have changed. An agent's own `watchCanvas` activity
- * sends it to the agent's workflow. It says only that something changed: the agent reads the
- * canvas to find out what.
+ * The shapes or the background of the canvas have changed. The `watchCanvas` activity sends it to
+ * the canvas's workflow, which sends it on to the workflow of each agent on the canvas. It says
+ * only that something changed: an agent reads the canvas to find out what.
  */
 export const canvasChangedSignal = defineSignal('canvasChanged');
 /** Sets the model the workflow's agent uses, from its next model call on. */
@@ -235,8 +237,14 @@ const MODEL_HISTORY_TURNS = 6;
 const TURNS_BEFORE_CONTINUE_AS_NEW = 40;
 /** How long an agent waits after a change before it looks, so a burst of edits is one change to it. */
 const SETTLE_MS = 1500;
-/** How long one run of the watching activity lasts. The workflow starts another when it ends. */
-const WATCH_FOR_MS = 60 * 60 * 1000;
+/**
+ * The watching activity has no end of its own: it runs until the workflow cancels it. Temporal
+ * will not schedule an activity without a start-to-close or schedule-to-close timeout, so it is
+ * given one that it never reaches. Its heartbeat is what shows that it is still running.
+ */
+const WATCH_NEVER_ENDS_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+/** How long the canvas's workflow waits before it starts a watch again that has failed for good. */
+const WATCH_RESTART_MS = 30_000;
 /** How long an agent takes to walk to what it is about to change, so people see it arrive first. */
 const WALK_MS = 300;
 
@@ -253,10 +261,10 @@ const { streamStep, askModel } = proxyActivities<CanvasActivities>({
   cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
 });
 
-// An agent's watch on its canvas. It runs for as long as the agent does: if a worker stops
-// heartbeating, Temporal starts the activity again on another, for as many times as it takes.
+// The watch on a canvas, for the agents on it. It runs for as long as there are any: if a worker
+// stops heartbeating, Temporal starts the activity again on another, for as many times as it takes.
 const { watchCanvas } = proxyActivities<CanvasActivities>({
-  startToCloseTimeout: WATCH_FOR_MS + 5 * 60 * 1000,
+  startToCloseTimeout: WATCH_NEVER_ENDS_MS,
   heartbeatTimeout: '30 seconds',
   retry: { initialInterval: '1 second', maximumInterval: '30 seconds' },
 });
@@ -276,6 +284,8 @@ const statusAbly = new TemporalAblyHttpClient({
  *
  * Adding an agent starts a child workflow for it. Children are abandoned, not terminated, when this
  * workflow continues as new, and this workflow reaches them by workflow id afterwards.
+ *
+ * It also holds the one watch on the canvas, and tells the agents when the canvas changes.
  */
 export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ completedTurns: number }> {
   const queue: PromptInput[] = [...(input.pending ?? [])];
@@ -287,6 +297,42 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
   let people = [...(input.people ?? [])];
   /** Tool calls the step that is streaming has passed on, for the turn to apply. */
   const incoming: ToolCallEvent[] = [];
+  /** The watch on the canvas, while there are agents on it. */
+  let watching: CancellationScope | undefined;
+
+  /**
+   * Starts the watch when the first agent is put on the canvas, and ends it when the last one is
+   * removed: with no agent to tell, a change to the canvas is nobody's business here. The
+   * activity runs until it is cancelled. Each time it starts it reports a change, so that the
+   * agents look at whatever happened while no watch was in place.
+   */
+  const keepWatch = () => {
+    if (agents.length === 0) {
+      watching?.cancel();
+      watching = undefined;
+      return;
+    }
+    if (watching) return;
+    const scope = new CancellationScope();
+    watching = scope;
+    scope
+      .run(async () => {
+        for (;;) {
+          try {
+            await watchCanvas({ canvasChannelName: input.channelName });
+          } catch (error) {
+            if (isCancellation(error)) throw error;
+            // Temporal retries the activity for as long as it takes, so this is a failure it does
+            // not retry. The agents would never hear of a change again: start another watch.
+            log.error('The watch on the canvas failed', { error: describeError(error) });
+            await sleep(WATCH_RESTART_MS);
+          }
+        }
+      })
+      .catch((error) => {
+        if (!isCancellation(error)) log.error('The watch on the canvas stopped', { error: describeError(error) });
+      });
+  };
 
   setHandler(promptSignal, (prompt) => {
     queue.push(prompt);
@@ -296,6 +342,17 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
   });
   setHandler(toolCallSignal, (event) => {
     incoming.push(event);
+  });
+  // The canvas has changed: tell every agent on it. An agent that has just been removed, or has
+  // ended by itself, cannot be told, and need not be.
+  setHandler(canvasChangedSignal, async () => {
+    await Promise.all(
+      agents.map((agent) =>
+        getExternalWorkflowHandle(agent.workflowId)
+          .signal(canvasChangedSignal)
+          .catch((error) => log.warn('Could not tell the agent about a change', { agentId: agent.id, error: describeError(error) })),
+      ),
+    );
   });
 
   setHandler(addAgentSignal, async ({ agent, job }) => {
@@ -308,6 +365,7 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
       channelName: channelNameFor(input.channelTemplate, workflowId),
     };
     agents.push(record);
+    keepWatch();
     try {
       await startChild(agentWorkflow, {
         workflowId,
@@ -335,6 +393,7 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     const index = agents.findIndex((agent) => agent.id === agentId);
     const workflowId = index === -1 ? agentWorkflowId(input.canvasId, agentId) : agents[index].workflowId;
     if (index !== -1) agents.splice(index, 1);
+    keepWatch();
     // Cancelling lets the agent end a turn it is in the middle of, and tell its chat.
     await getExternalWorkflowHandle(workflowId)
       .cancel()
@@ -376,21 +435,32 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
     },
   };
 
+  // The agents carried over from the run before this one.
+  keepWatch();
+
   for (;;) {
-    if (queue.length === 0) {
-      if (input.idleTimeoutMs === undefined) await condition(() => queue.length > 0);
-      else if (!(await condition(() => queue.length > 0, input.idleTimeoutMs))) return { completedTurns };
+    // Every change to the canvas adds to this workflow's history, so with agents on the canvas the
+    // history can fill up while nobody asks the canvas's own agent for anything.
+    const somethingToDo = () => queue.length > 0 || workflowInfo().continueAsNewSuggested;
+    if (!somethingToDo()) {
+      if (input.idleTimeoutMs === undefined) await condition(somethingToDo);
+      else if (!(await condition(somethingToDo, input.idleTimeoutMs)) && agents.length === 0) return { completedTurns };
     }
-    const prompt = queue.shift()!;
-    activeTurnId = prompt.id;
-    await runTurn(context, prompt, conversation);
-    activeTurnId = null;
-    completedTurns += 1;
-    conversation.turns = trimTurns(conversation.turns);
+    const prompt = queue.shift();
+    if (prompt) {
+      activeTurnId = prompt.id;
+      await runTurn(context, prompt, conversation);
+      activeTurnId = null;
+      completedTurns += 1;
+      conversation.turns = trimTurns(conversation.turns);
+    }
 
     if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
-      // An agent that is being added or removed must be settled before this run ends.
+      // An agent that is being added or removed, and a change that is being passed on, must be
+      // settled before this run ends.
       await condition(allHandlersFinished);
+      // The next run starts its own watch.
+      watching?.cancel();
       await continueAsNew<typeof canvasWorkflow>({ ...input, conversation, pending: queue, agents, model, people });
     }
   }
@@ -439,8 +509,11 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
   let people = [...(input.people ?? [])];
   /** Tool calls the step that is streaming has passed on, for the turn to apply. */
   const incoming: ToolCallEvent[] = [];
-  /** Whether the canvas has changed since the agent last looked. */
-  const canvas = { changed: false };
+  /**
+   * Whether the canvas may have changed since the agent last looked. The canvas's workflow says
+   * when it has. Each run starts by looking, for what happened while one run handed over to the next.
+   */
+  const canvas = { changed: true };
 
   setHandler(promptSignal, (prompt) => {
     queue.push(prompt);
@@ -490,19 +563,6 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
       },
     },
   };
-
-  // Watch the canvas for as long as the agent is on it. The activity signals this workflow when the
-  // shapes change, whoever changed them: a person, another agent or this one. It ends by itself now
-  // and then, and is started again, so no one run of it lasts for ever. Cancelling the workflow,
-  // which is how an agent is removed, cancels the watch with it.
-  const watching = new CancellationScope();
-  const watch = watching
-    .run(async () => {
-      for (;;) await watchCanvas({ canvasChannelName: input.canvasChannelName, forMs: WATCH_FOR_MS });
-    })
-    .catch((error) => {
-      if (!isCancellation(error)) log.error('The agent stopped watching the canvas', { error: describeError(error) });
-    });
 
   /** What people have asked the agent since its job, most recent last. */
   const laterRequests = () =>
@@ -617,9 +677,6 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     }
 
     if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
-      // The next run starts its own watch.
-      watching.cancel();
-      await watch;
       await continueAsNew<typeof agentWorkflow>({ ...input, conversation, pending: queue, lastSeen, goal, model, notes, people });
     }
   }

@@ -44,7 +44,7 @@ export async function createCanvasWorker(options: CanvasWorkerOptions): Promise<
       httpClient.channels.get(channelName).object.generateObjectId({ mapCreate: { semantics: 'lww', entries } }),
   };
 
-  // One more connection, for subscribing: agents watch their canvas's LiveObjects state through it.
+  // One more connection, for subscribing: each canvas's LiveObjects state is watched through it.
   // The pool only publishes.
   const watchClient = createRealtimeClient({ key: ablyApiKey, plugins: { LiveObjects } });
   const watcher = createCanvasWatcher(watchClient);

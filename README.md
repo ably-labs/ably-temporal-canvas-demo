@@ -140,11 +140,13 @@ the canvas for itself, and checks the canvas against the goal:
    asks the model to restate the job as the state of the canvas it is there to bring about, in a
    form that covers shapes added later, and to say whether later changes could make it untrue
    (`watch`). The goal is kept in the workflow and written to the agent's sprite in LiveObjects.
-2. **The agent watches the canvas.** A workflow cannot hold a subscription, so each agent's workflow
-   runs a long-lived activity, `watchCanvas`, for as long as the agent is on the canvas. It subscribes
-   to the canvas's LiveObjects state on a realtime connection the worker keeps for this, and signals
-   its own workflow when the shapes or the background change, whoever changed them: a person, another
-   agent, the Canvas Agent or a script. Changes to the agents' sprites do not count.
+2. **The canvas is watched, once, for all its agents.** A workflow cannot hold a subscription, so the
+   canvas's workflow runs a long-lived activity, `watchCanvas`, while there are agents on the canvas.
+   It subscribes to the canvas's LiveObjects state on a realtime connection the worker keeps for
+   this, and signals the canvas's workflow when the shapes or the background change, whoever changed
+   them: a person, an agent, the Canvas Agent or a script. Changes to the agents' sprites do not
+   count. The canvas's workflow signals each agent's workflow in turn. So a canvas has one
+   subscription, however many agents are on it.
 3. **The agent works out what changed.** It waits a moment for a burst of edits to finish, reads the
    canvas through the Temporal plugin, and compares it with the canvas as it last accounted for it
    (`shared/canvas-diff.ts`). Its own changes are already accounted for, so hearing about them comes
@@ -166,11 +168,16 @@ turn that follows can still find nothing to do, while a missed change is the age
 
 ### The watching activity
 
-- It lasts an hour, then returns, and the workflow starts it again, so no single run lasts for ever.
-  It heartbeats, so if its worker stops, Temporal starts it on another.
-- It signals only that something changed. The agent reads the canvas to find out what, so nothing is
-  lost while no watch is in place: each run starts by telling the agent to look.
-- Removing an agent cancels its workflow, which cancels the watch.
+- It has no end of its own. The canvas's workflow starts it when the first agent is put on the
+  canvas and cancels it when the last one is removed. A canvas with no agents is not watched.
+- Temporal will not schedule an activity with no timeout at all, so its start-to-close timeout is
+  ten years, which it never reaches. What matters is its heartbeat: if its worker stops, Temporal
+  notices within 30 seconds and starts the activity on another.
+- It signals only that something changed. An agent reads the canvas to find out what, so nothing is
+  lost while no watch is in place: each time the activity starts it reports a change, and every
+  agent looks.
+- Every change adds to the history of the canvas's workflow: the signal, and one signal to each
+  agent. The workflow continues as new when Temporal suggests it, and starts the watch again.
 - Agents can set each other off, and nothing limits that. Two agents with goals that clash will keep
   undoing each other until one is removed.
 
@@ -431,8 +438,9 @@ tests/      Unit and integration tests
 - An agent knows that someone is at a browser only once the browser is registered, which the first
   bell does. Two people at one browser where nobody has ever pressed the bell get no notifications
   anyway.
-- Each agent on a canvas holds one activity open for as long as it is there, and the worker one
-  more realtime connection for all of them.
+- Each canvas with agents on it holds one activity open for as long as it has any, and the worker
+  one more realtime connection for all of them. If the canvas's workflow is terminated, its agents
+  go on answering messages but no longer hear of changes to the canvas.
 - Every change to the shapes costs one short model call for each agent on the canvas that is keeping
   watch, to check the canvas against its goal. Each message to an agent costs one more, to work out
   its goal again.

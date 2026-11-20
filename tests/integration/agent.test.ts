@@ -561,6 +561,11 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       expect((await parent.query<CanvasWorkflowState>('state')).agents).toEqual([
         { id: agent.id, name: 'Pixel', workflowId: childId, channelName: agentChannelName },
       ]);
+      // The canvas has one watch on it, which the canvas's workflow holds, and the agent's does not.
+      const watches = async (handle: typeof parent | typeof child) =>
+        ((await handle.describe()).raw.pendingActivities ?? []).filter((activity) => activity.activityType?.name === 'watchCanvas').length;
+      expect(await watches(parent)).toBe(1);
+      expect(await watches(child)).toBe(0);
       await child.signal('prompt', { id: randomUUID(), text: 'Anything else?', target: { type: 'canvas' }, user });
       await expect.poll(async () => (await childState())?.completedTurns, { timeout: 60_000, interval: 250 }).toBe(2);
       // The job stays in what the model is shown.
@@ -577,6 +582,8 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       await expect.poll(async () => (await child.describe()).status.name, { timeout: 30_000, interval: 250 }).toBe('CANCELLED');
       await expect.poll(async () => parseAgents(await object.get()).length, { timeout: 15_000, interval: 250 }).toBe(0);
       expect((await parent.query<CanvasWorkflowState>('state')).agents).toEqual([]);
+      // With no agent left to tell, the canvas is not watched.
+      await expect.poll(() => watches(parent), { timeout: 30_000, interval: 250 }).toBe(0);
       await parent.terminate('test finished');
     } finally {
       chat.stop();

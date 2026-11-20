@@ -1,9 +1,10 @@
 /**
- * Watches a canvas's LiveObjects state for an agent, so the agent hears about changes for itself.
+ * Watches a canvas's LiveObjects state, so the agents on the canvas hear about changes to it.
  *
- * A workflow cannot hold a subscription, so the watching is done by an activity that lasts as
- * long as the agent is on the canvas. This module is the part of that activity that talks to Ably:
- * one realtime connection for the worker, shared by every agent's watch.
+ * A workflow cannot hold a subscription, so the watching is done by an activity of the canvas's
+ * workflow, which lasts as long as there are agents on the canvas. This module is the part of that
+ * activity that talks to Ably: one realtime connection for the worker, shared by the watches on
+ * every canvas.
  */
 import type { PubSubRealtimeClient, RealtimeChannel } from '@ably/pubsub-server';
 import { parseCanvas } from '../shared/canvas.js';
@@ -56,7 +57,7 @@ export function createCanvasWatcher(client: PubSubRealtimeClient): CanvasWatcher
         if (!current) return;
         current.watchers -= 1;
         if (current.watchers > 0) return;
-        // Nobody on this worker is watching the canvas any more.
+        // No activity on this worker is watching the canvas any more.
         watched.delete(canvasChannelName);
         current.channel.detach().catch(() => undefined);
       };
