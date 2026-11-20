@@ -52,8 +52,8 @@ export interface StreamStepInput {
   allowTools: boolean;
   /** The model chosen for this agent. Unset, the worker's default is used. */
   modelId?: string;
-  /** Whether the agent is on the canvas, and so has the tools to keep notes and to notify people. */
-  keepsNotes?: boolean;
+  /** Whether the agent is on the canvas, and so has the tool to notify people. */
+  onCanvas?: boolean;
 }
 
 export interface StepToolCall {
@@ -149,7 +149,7 @@ export function createActivities({ pool, objectIds, resolveModel, watcher, signa
           model: resolveModel(input.modelId),
           system: input.system,
           messages: input.messages,
-          tools: input.keepsNotes ? agentTools : canvasTools,
+          tools: input.onCanvas ? agentTools : canvasTools,
           toolChoice: input.allowTools ? 'auto' : 'none',
           abortSignal: signal,
         });
@@ -212,8 +212,8 @@ export function createActivities({ pool, objectIds, resolveModel, watcher, signa
     },
 
     /**
-     * Asks the model one question and returns its whole answer. Nothing goes to a channel: an agent
-     * uses it to decide whether a change to the canvas is its business, before it takes a turn.
+     * Asks the model one question and returns its whole answer. Nothing goes to a channel: the form
+     * that adds an agent uses it to suggest agents.
      */
     async askModel({ system, prompt, modelId }: { system: string; prompt: string; modelId?: string }): Promise<string> {
       const context = Context.current();

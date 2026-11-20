@@ -129,8 +129,6 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
         color: suggestAgentColor(agents.map((existing) => existing.color)),
         status: 'thinking',
         statusText: 'Getting started',
-        goal: '',
-        notes: '',
       };
       // The job is about where the agent stands, and becomes the first message of its chat.
       const job: PromptInput = { id: crypto.randomUUID(), text: jobText, target: { type: 'point', x: agent.x, y: agent.y }, user: promptUser(identity) };
@@ -325,26 +323,6 @@ export function Workspace({ canvasId, channelName, identity, stored, loadError }
                   label={`Model for ${activeAgent.name}`}
                 />
               </div>
-              {activeAgent.goal && (
-                // What the agent keeps true as the canvas changes, in its own words.
-                <p className="flex items-start gap-1.5 border-b border-violet-100 bg-violet-50 px-4 py-2 text-xs text-violet-900" data-testid="agent-goal">
-                  <svg viewBox="0 0 20 20" className="mt-0.5 h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth={1.8} aria-hidden="true">
-                    <path d="M1.5 10S4.5 4 10 4s8.5 6 8.5 6-3 6-8.5 6-8.5-6-8.5-6z" strokeLinejoin="round" />
-                    <circle cx="10" cy="10" r="2.5" />
-                  </svg>
-                  <span>
-                    <span className="font-semibold">Keeping watch: </span>
-                    {activeAgent.goal}
-                  </span>
-                </p>
-              )}
-              {activeAgent.notes && (
-                // What the agent has noted about its own state, in its own words.
-                <p className="border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600" data-testid="agent-notes">
-                  <span className="font-semibold text-slate-700">Its notes: </span>
-                  {activeAgent.notes}
-                </p>
-              )}
               <AgentChat
                 key={activeAgent.id}
                 canvasId={canvasId}

@@ -56,20 +56,12 @@ export const canvasTools = {
   }),
 };
 
-/** The name of the tool an agent keeps its notes with. The workflow handles it: it changes no shape. */
-export const REMEMBER_TOOL = 'remember';
-
 /** The name of the tool an agent sends a push notification with. The workflow handles it. */
 export const NOTIFY_TOOL = 'notify_person';
 
-/** The tools of an agent on the canvas: the canvas tools, its notes, and notifications. */
+/** The tools of an agent on the canvas: the canvas tools, and notifications. */
 export const agentTools = {
   ...canvasTools,
-  [REMEMBER_TOOL]: tool({
-    description:
-      'Save notes to yourself. They are given back to you every time you look at the canvas again, and they replace your earlier notes, so write everything you still need. Use them for what the canvas does not show: which things are yours, what you have done, what you are waiting for, what you plan to do next.',
-    inputSchema: z.object({ notes: z.string().max(800).describe('Your notes, in a few short sentences.') }),
-  }),
   [NOTIFY_TOOL]: tool({
     description:
       'Send a push notification to a person who has asked you for something and is not on the canvas now. It reaches their browser even with the canvas closed. Someone who is on the canvas is not notified: they can already see what you do.',

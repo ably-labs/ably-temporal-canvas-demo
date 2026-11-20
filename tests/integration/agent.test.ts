@@ -473,14 +473,9 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     const chat = await observe(realtime, agentChannelName);
     const canvasChat = await observe(realtime, canvasChannelName);
     const { model, calls } = scriptedModel([
-      // Before it starts on its job, the agent studies the canvas.
-      { text: 'There is one blue rectangle at x=100, y=100. My job needs it red.' },
       { text: 'Recolouring it now. ', toolCalls: [{ toolName: 'update_shape', input: { id: seedShape.id, color: RED } }] },
       { text: 'The rectangle is red.' },
-      // After a message, the agent restates its job as a standing goal.
-      { text: '{"watch": true, "goal": "Every rectangle on the canvas is red."}' },
       { text: 'Nothing more to do.' },
-      { text: '{"watch": true, "goal": "Every rectangle on the canvas is red."}' },
     ]);
     // Which model each model call asked the worker for.
     const modelsAsked: (string | undefined)[] = [];
@@ -513,28 +508,20 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       // The job is the agent's first message, and it acts on it.
       await expect.poll(async () => (await childState())?.completedTurns, { timeout: 60_000, interval: 250 }).toBe(1);
       const afterJob = (await childState())!;
-      expect(afterJob).toMatchObject({ agentId: agent.id, name: 'Pixel', channelName: agentChannelName });
+      expect(afterJob).toMatchObject({ agentId: agent.id, name: 'Pixel', job: job.text, channelName: agentChannelName });
       expect(afterJob.conversation.turns[0]).toMatchObject({
         prompt: job.text,
         status: 'completed',
         replies: ['Recolouring it now.', 'The rectangle is red.'],
       });
       expect(parseCanvas(await object.get()).shapes[0].color).toBe(RED);
-      expect(JSON.stringify(calls()[0].prompt)).toContain('You are Pixel');
-      // It studied the canvas first, and what it made of it went with the job into its first step.
-      expect(JSON.stringify(calls()[0].prompt)).toContain('study the canvas as it is');
-      const firstStep = JSON.stringify(calls()[1].prompt);
-      expect(firstStep).toContain('There is one blue rectangle at x=100, y=100. My job needs it red.');
+      // Its job is in its system prompt, and is also the first message of its chat.
+      const firstStep = JSON.stringify(calls()[0].prompt);
+      expect(firstStep).toContain('You are Pixel');
+      expect(firstStep).toContain('Your job, as it was given to you when you were added to the canvas: Keep every rectangle red.');
       expect(firstStep).toContain('has just added you to the canvas');
-
-      // It worked out what to keep true, and says so on its sprite for people to see.
-      await expect.poll(async () => (await childState())?.goal, { timeout: 30_000, interval: 250 }).toEqual({
-        watch: true,
-        goal: 'Every rectangle on the canvas is red.',
-      });
-      await expect.poll(async () => parseAgents(await object.get())[0]?.goal, { timeout: 15_000, interval: 250 }).toBe(
-        'Every rectangle on the canvas is red.',
-      );
+      // What the agent goes by is kept by its workflow. Its sprite holds only what it takes to draw it.
+      expect(Object.keys((await object.get() as Record<string, Record<string, unknown>>)[agentKey(agent.id)]).sort()).toEqual(['color', 'name', 'status', 'statusText', 'x', 'y']);
 
       // Its chat went to its own channel, and none of it to the canvas's channel.
       expect(streamedText(chat.observed)).toBe('Recolouring it now. The rectangle is red.');
@@ -549,9 +536,9 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       expect(sprite.at(-1)).toMatch(/^idle\|\|/);
       expect(sprite.at(-1)).not.toContain(`${agent.x},${agent.y}`);
 
-      // Every model call so far used the model the agent was added with, the goal included.
+      // Every model call so far used the model the agent was added with.
       expect(afterJob.model).toBe('anthropic/claude-haiku-5.5');
-      await expect.poll(() => modelsAsked.length, { timeout: 30_000 }).toBe(4);
+      expect(modelsAsked).toHaveLength(2);
       expect(new Set(modelsAsked)).toEqual(new Set(['anthropic/claude-haiku-5.5']));
 
       // Its model is changed, and its next turn uses the new one.
@@ -569,8 +556,8 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       await child.signal('prompt', { id: randomUUID(), text: 'Anything else?', target: { type: 'canvas' }, user });
       await expect.poll(async () => (await childState())?.completedTurns, { timeout: 60_000, interval: 250 }).toBe(2);
       // The job stays in what the model is shown.
-      expect(JSON.stringify(calls()[4].prompt)).toContain('Keep every rectangle red.');
-      expect(modelsAsked[4]).toBe('anthropic/claude-opus-5.5');
+      expect(JSON.stringify(calls()[2].prompt)).toContain('Keep every rectangle red.');
+      expect(modelsAsked[2]).toBe('anthropic/claude-opus-5.5');
       expect((await childState())!.model).toBe('anthropic/claude-opus-5.5');
 
       // The canvas's own agent has its own model, set the same way.
@@ -685,7 +672,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
 
   /** A job that ends with the agent telling Tess it is done. */
   const notifyScript = (): ScriptedStep[] => [
-    { text: 'The canvas is empty.' },
     {
       text: 'Drawing it. ',
       toolCalls: [
@@ -694,7 +680,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       ],
     },
     { text: 'The square is drawn.' },
-    { text: '{"watch": false, "goal": ""}' },
   ];
   // Tess has the bell on: her browser keeps its device on the canvas.
   const tess = { clientId: `user-${randomUUID().replace(/-/g, '').slice(0, 12)}`, name: 'Tess' };
@@ -716,11 +701,11 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       // Everyone following the chat sees who was told what.
       expect(setup.chat.actions.map((action) => action.tool)).toContain('notify_person');
       // The agent was told that Tess cannot see what it does.
-      expect(JSON.stringify(calls()[1].prompt)).toContain('not on the canvas right now: Tess');
+      expect(JSON.stringify(calls()[0].prompt)).toContain('not on the canvas right now: Tess');
       // How to reach her browser stays with the agent, out of the chat everyone reads.
       expect(turn.user).toEqual(tess);
       // The model is told the outcome.
-      expect(JSON.stringify(calls()[2].prompt)).toContain('Notified Tess');
+      expect(JSON.stringify(calls()[1].prompt)).toContain('Notified Tess');
     } finally {
       await setup.stop();
     }
@@ -728,10 +713,8 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
 
   it.skipIf(liveModel)('tells someone who has left how their request went, when the agent does not', async () => {
     const { model, calls } = scriptedModel([
-      { text: 'The canvas is empty.' },
       { text: 'Drawing it. ', toolCalls: [{ toolName: 'create_shape', input: { kind: 'rectangle', x: 100, y: 100, width: 100, height: 100, color: RED } }] },
       { text: 'The square is drawn.' },
-      { text: '{"watch": false, "goal": ""}' },
     ]);
     // Tess gives the agent its job, and is not in the canvas's presence set. The agent never calls notify_person.
     const setup = await canvasWithAgent(model, 'Draw a red square.', [], undefined, tess, tessDevices);
@@ -744,7 +727,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       ]);
       expect(setup.chat.actions.map((action) => action.tool)).toContain('notify_person');
       // After its change, the agent was told again who is on the canvas and who is not.
-      expect(JSON.stringify(calls()[2].prompt)).toContain('not on the canvas now, and so see nothing you do or say: Tess');
+      expect(JSON.stringify(calls()[1].prompt)).toContain('not on the canvas now, and so see nothing you do or say: Tess');
     } finally {
       await setup.stop();
     }
@@ -752,14 +735,10 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
 
   it.skipIf(liveModel)('goes by the bell as it stands when a turn ends', async () => {
     const { model } = scriptedModel([
-      { text: 'The canvas is empty.' },
       { text: 'Drawing it. ', toolCalls: [{ toolName: 'create_shape', input: { kind: 'rectangle', x: 100, y: 100, width: 100, height: 100, color: RED } }] },
       { text: 'The square is drawn.' },
-      { text: '{"watch": false, "goal": ""}' },
       { text: 'Nothing more to do.' },
-      { text: '{"watch": false, "goal": ""}' },
       { text: 'Still nothing to do.' },
-      { text: '{"watch": false, "goal": ""}' },
     ]);
     const setup = await canvasWithAgent(model, 'Draw a red square.', [], undefined, tess, tessDevices);
     const ask = (text: string) =>
@@ -888,7 +867,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       // Omar asks next. He has left the canvas, and never turned notifications on.
       { text: 'Telling Omar. ', toolCalls: [{ toolName: 'notify_person', input: { name: 'Omar', message: 'Done.' } }] },
       { text: 'I could not reach Omar.' },
-      { text: '{"watch": false, "goal": ""}' },
     ]);
     // Tess is in the canvas's space, as her browser would be with the canvas open.
     const tessBrowser = createRealtimeClient({ key: ablyApiKey, clientId: tess.clientId });
@@ -912,7 +890,7 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       expect(second.actions[0]).toMatchObject({ tool: 'notify_person', ok: false });
       expect(second.actions[0].summary).toContain('has not turned on notifications');
       // By then the agent knew Tess was there and Omar was not.
-      const system = JSON.stringify(calls()[4].prompt);
+      const system = JSON.stringify(calls()[2].prompt);
       expect(system).toContain('People on the canvas right now: Tess');
       expect(system).toContain('not on the canvas right now: Omar');
     } finally {
@@ -924,69 +902,62 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
   const blueTriangle: Shape = { ...seedShape, id: 'tri00001', kind: 'triangle', x: 500, y: 100, width: 140, height: 120 };
   const redSquare: Shape = { ...seedShape, id: 'sqr00001', x: 800, y: 300, color: RED };
 
-  it.skipIf(liveModel)('lets an agent act on a canvas change it cares about, and ignore one it does not', async () => {
+  it.skipIf(liveModel)('takes a turn on every change to the canvas, and leaves it to the model what to do about it', async () => {
     const { model, calls } = scriptedModel([
-      { text: 'The canvas is empty. There are no blue triangles yet.' },
-      { text: 'I will watch for blue triangles.' },
-      { text: '{"watch": true, "goal": "Every blue triangle on the canvas is in the bottom left corner."}' },
-      // A blue triangle appears: the canvas no longer meets the goal, so the agent acts.
-      { text: 'The new triangle is blue and sits at the top.\nDECISION: ACT' },
-      {
-        text: 'Collecting it. ',
-        toolCalls: [
-          { toolName: 'update_shape', input: { id: blueTriangle.id, x: 20, y: 660 } },
-          // It notes what the canvas does not show, for the next time it looks.
-          { toolName: 'remember', input: { notes: 'I have hoarded one blue triangle so far.' } },
-        ],
-      },
+      { text: 'I will look out for blue triangles.' },
+      // A blue triangle appears, and the model acts on it.
+      { text: 'Collecting it. ', toolCalls: [{ toolName: 'update_shape', input: { id: blueTriangle.id, x: 20, y: 660 } }] },
       { text: 'It is in the corner now.' },
-      // A red square appears: the goal does not cover it, and is still met.
-      { text: 'The only blue triangle is in the corner. The new shape is a red rectangle.\nDECISION: IGNORE' },
+      // A red square appears, and the model finds nothing to do.
+      { text: 'That is a red rectangle. Nothing for me to do.' },
+      { text: 'I have hoarded one blue triangle.' },
     ]);
-    const setup = await canvasWithAgent(model, 'Whenever you find a blue triangle, hoard it in the bottom left corner.');
+    // Tess gives the agent its job, with the bell on, and is not on the canvas.
+    const job = 'Whenever you find a blue triangle, hoard it in the bottom left corner.';
+    const setup = await canvasWithAgent(model, job, [], undefined, tess, tessDevices);
     try {
       await setup.turnsDone(1);
 
       await setup.personAdds(blueTriangle);
       await setup.turnsDone(2);
-      const afterTriangle = (await setup.childState())!;
-      const reaction = afterTriangle.conversation.turns[1];
+      const reaction = (await setup.childState())!.conversation.turns[1];
       expect(reaction).toMatchObject({ trigger: 'change', status: 'completed', user: { name: 'Canvas' } });
       expect(reaction.prompt).toContain('Noticed a change:');
       expect(reaction.prompt).toContain('#3b82f6 triangle');
       expect(reaction.replies).toEqual(['Collecting it.', 'It is in the corner now.']);
-      // Saving notes is not an action on the canvas: only the move shows in the chat.
-      expect(reaction.actions.map((action) => action.tool)).toEqual(['update_shape']);
-      expect(afterTriangle.notes).toBe('I have hoarded one blue triangle so far.');
-      expect(parseAgents(await setup.object.get())[0].notes).toBe('I have hoarded one blue triangle so far.');
+      // It changed the canvas with nobody asking, so Tess is told.
+      expect(reaction.actions.map((action) => action.tool)).toEqual(['update_shape', 'notify_person']);
       expect(parseCanvas(await setup.object.get()).shapes[0]).toMatchObject({ id: blueTriangle.id, x: 20, y: 660 });
 
-      // The goal was worked out from the job.
-      expect(JSON.stringify(calls()[2].prompt)).toContain('Whenever you find a blue triangle');
-      // The decision was made from the goal and from exactly what changed.
-      const decision = JSON.stringify(calls()[3].prompt);
-      expect(decision).toContain('Your standing goal: Every blue triangle on the canvas is in the bottom left corner.');
-      expect(decision).toContain('was added at x=500, y=100');
-      // The turn itself was told the goal is no longer met, and that it is not answering a person.
-      const turn = JSON.stringify(calls()[4].prompt);
-      expect(turn).toContain('This is not a message from a person');
-      // What it found when it checked the canvas goes with it into the turn.
-      expect(turn).toContain('The new triangle is blue and sits at the top.');
-      expect(turn).toContain('Your standing goal: Every blue triangle');
+      // The model was told exactly what changed, and that it is not answering a person. What to do
+      // about it was left to the model, which goes by its job.
+      const onTriangle = JSON.stringify(calls()[1].prompt);
+      expect(onTriangle).toContain('This is not a message from a person');
+      expect(onTriangle).toContain('was added at x=500, y=100');
+      expect(onTriangle).toContain(job);
 
       await setup.personAdds(redSquare);
-      await expect.poll(() => calls().length, { timeout: 60_000, interval: 250 }).toBe(7);
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      // It asked itself, decided not to act, and its chat shows nothing for it.
-      expect((await setup.childState())!.completedTurns).toBe(2);
-      expect(setup.chat.turns.filter((turn) => turn.status === 'started')).toHaveLength(2);
+      await setup.turnsDone(3);
+      const second = (await setup.childState())!.conversation.turns[2];
+      // It took a turn on this change too, and found nothing to do. Nobody is told of that.
+      expect(second).toMatchObject({ trigger: 'change', status: 'completed', replies: ['That is a red rectangle. Nothing for me to do.'], actions: [] });
       // What it did itself, moving the triangle, was not news to it: only the square was.
-      const second = JSON.stringify(calls()[6].prompt);
-      expect(second).toContain(`${RED} rectangle`);
-      expect(second).not.toContain('moved from');
-      // Its notes went with it into the check.
-      expect(second).toContain('I have hoarded one blue triangle so far.');
+      const onSquare = JSON.stringify(calls()[3].prompt);
+      expect(onSquare).toContain(`${RED} rectangle`);
+      expect(onSquare).not.toContain('moved from');
+      // Its chat is what it remembers: the turn in which it moved the triangle is in view.
+      expect(onSquare).toContain('It is in the corner now.');
       expect(parseCanvas(await setup.object.get()).shapes).toHaveLength(2);
+
+      // A turn in which it did nothing is left out of what the model is shown later.
+      await env.client.workflow
+        .getHandle(agentWorkflowId(setup.canvasId, 'ag3nt001'))
+        .signal('prompt', { id: randomUUID(), text: 'What have you done so far?', target: { type: 'canvas' }, user: tess } satisfies PromptInput);
+      await setup.turnsDone(4);
+      const asked = JSON.stringify(calls()[4].prompt);
+      expect(asked).toContain('It is in the corner now.');
+      expect(asked).not.toContain('Nothing for me to do.');
+      expect(calls()).toHaveLength(5);
     } finally {
       await setup.stop();
     }
@@ -1013,23 +984,18 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       { text: 'My turn. ', toolCalls: [{ toolName: 'update_shape', input: { id: shape.id, x: round * 100 } }] },
       { text: 'Moved.' },
     ];
-    const answer = (shape: Shape, round: number): ScriptedStep[] => [{ text: 'The other player has moved.\nDECISION: ACT' }, ...move(shape, round)];
-    const rest: ScriptedStep[] = Array.from({ length: 6 }, () => ({ text: 'Nothing for me to do.\nDECISION: IGNORE' }));
-    const goal: ScriptedStep = { text: '{"watch": true, "goal": "After every move by the other player, my piece has moved one step."}' };
-    // O is added first and waits. X is added second and opens. Then they answer each other.
+    const rest: ScriptedStep[] = Array.from({ length: 6 }, () => ({ text: 'The game is over. Nothing for me to do.' }));
+    // O is added first and waits. X is added second and opens. Then each move is a change to the
+    // canvas, on which the other takes a turn.
     const players = {
       o: scriptedModel([
-        { text: 'There are two pieces. Mine is O.' },
         { text: 'I will wait for X to move.' },
-        goal,
-        ...Array.from({ length: ROUNDS }, (_, round) => answer(pieces.o, round + 1)).flat(),
+        ...Array.from({ length: ROUNDS }, (_, round) => move(pieces.o, round + 1)).flat(),
         ...rest,
       ]),
       x: scriptedModel([
-        { text: 'There are two pieces. Mine is X.' },
         ...move(pieces.x, 1),
-        goal,
-        ...Array.from({ length: ROUNDS - 1 }, (_, round) => answer(pieces.x, round + 2)).flat(),
+        ...Array.from({ length: ROUNDS - 1 }, (_, round) => move(pieces.x, round + 2)).flat(),
         ...rest,
       ]),
     };
@@ -1066,20 +1032,21 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     try {
       const playerO = await addAgent('playero001', 'O', 'anthropic/claude-haiku-5.5', 500);
       await expect.poll(() => turns(playerO), { timeout: 60_000, interval: 250 }).toBe(1);
-      await expect.poll(async () => (await playerO.query<AgentWorkflowState>('state')).goal?.watch, { timeout: 30_000 }).toBe(true);
       const playerX = await addAgent('playerx001', 'X', 'anthropic/claude-opus-5.5', 650);
 
       // X opens, then each answers the other: four moves each, eight in a row with no person
-      // involved. Nothing tells either of them about the other's move but its own watch.
+      // involved. Nothing tells either of them about the other's move but the watch on the canvas.
+      // X takes one more turn, on O's last move, and finds nothing to do.
       await expect.poll(() => turns(playerO), { timeout: 120_000, interval: 500 }).toBe(1 + ROUNDS);
-      await expect.poll(() => turns(playerX), { timeout: 60_000, interval: 500 }).toBe(ROUNDS);
+      await expect.poll(() => turns(playerX), { timeout: 60_000, interval: 500 }).toBe(ROUNDS + 1);
       const after = parseCanvas(await object.get()).shapes;
       expect(after.find((shape) => shape.id === pieces.x.id)?.x).toBe(ROUNDS * 100);
       expect(after.find((shape) => shape.id === pieces.o.id)?.x).toBe(ROUNDS * 100);
 
       // Each turn after the first was started by the other player's move, and nobody else's.
       const state = await playerX.query<AgentWorkflowState>('state');
-      expect(state.conversation.turns.slice(1).map((turn) => turn.trigger)).toEqual(Array(ROUNDS - 1).fill('change'));
+      expect(state.conversation.turns.slice(1).map((turn) => turn.trigger)).toEqual(Array(ROUNDS).fill('change'));
+      expect(state.conversation.turns.map((turn) => turn.actions.length)).toEqual([...Array(ROUNDS).fill(1), 0]);
       expect(state.conversation.turns[1].prompt).toContain('text "O" was moved from x=0, y=300 to x=100, y=300');
 
       await env.client.workflow.getHandle(workflowId).terminate('test finished');
@@ -1091,24 +1058,19 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     }
   });
 
-  it.skipIf(liveModel)('does not watch the canvas for a job that is done once and for all', async () => {
+  it.skipIf(liveModel)('is not set off by its own changes to the canvas', async () => {
     const { model, calls } = scriptedModel([
-      { text: 'The canvas is empty, so there is no house yet.' },
+      { text: 'Drawing it. ', toolCalls: [{ toolName: 'create_shape', input: { kind: 'rectangle', x: 100, y: 100, width: 100, height: 100, color: RED } }] },
       { text: 'Here is your house.' },
-      { text: '{"watch": false, "goal": "There is a house on the canvas."}' },
     ]);
     const setup = await canvasWithAgent(model, 'Draw a house.');
     try {
       await setup.turnsDone(1);
-      await expect.poll(async () => (await setup.childState())?.goal?.watch, { timeout: 30_000, interval: 250 }).toBe(false);
-
-      // The canvas changes, and the agent does not even ask the model about it.
-      await setup.personAdds(redSquare);
+      // The watch on the canvas tells the agent of the shape it drew itself. It has accounted for
+      // that already, so it takes no turn on it, and the model is not called.
       await new Promise((resolve) => setTimeout(resolve, 5000));
-      expect(calls()).toHaveLength(3);
+      expect(calls()).toHaveLength(2);
       expect((await setup.childState())!.completedTurns).toBe(1);
-      // Nothing on its sprite says it is keeping watch.
-      expect(parseAgents(await setup.object.get())[0].goal).toBe('');
     } finally {
       await setup.stop();
     }
@@ -1124,19 +1086,19 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
     try {
       await setup.turnsDone(1);
 
-      // Not a blue triangle: the agent leaves it where it is, and says nothing.
+      // Not a blue triangle: the agent looks at the change, and leaves the square where it is.
       await setup.personAdds(redSquare);
-      await new Promise((resolve) => setTimeout(resolve, 15_000));
-      expect((await setup.childState())!.completedTurns).toBe(1);
+      await setup.turnsDone(2);
+      expect((await setup.childState())!.conversation.turns[1]).toMatchObject({ trigger: 'change', status: 'completed', actions: [] });
       expect(await shapeNow(redSquare.id)).toMatchObject({ x: redSquare.x, y: redSquare.y });
 
       // A blue triangle: the agent collects it without being asked.
       await setup.personAdds(blueTriangle);
-      await setup.turnsDone(2);
+      await setup.turnsDone(3);
       const collected = (await shapeNow(blueTriangle.id))!;
       expect(collected.x).toBeLessThan(300);
       expect(collected.y).toBeGreaterThan(500);
-      expect((await setup.childState())!.conversation.turns[1]).toMatchObject({ trigger: 'change', status: 'completed' });
+      expect((await setup.childState())!.conversation.turns[2]).toMatchObject({ trigger: 'change', status: 'completed' });
       expect(await shapeNow(redSquare.id)).toMatchObject({ x: redSquare.x, y: redSquare.y });
     } finally {
       await setup.stop();
@@ -1282,9 +1244,6 @@ describe.skipIf(!ablyApiKey)('canvas agent', () => {
       const count = (text: string) => onBoard.filter((shape) => shape.text === text).length;
       // They took turns: neither is more than one move ahead.
       expect(Math.abs(count('X') - count('O'))).toBeLessThanOrEqual(1);
-      // And each kept notes about its own state.
-      expect((await playerX.query<AgentWorkflowState>('state')).notes.length).toBeGreaterThan(0);
-      expect((await playerO.query<AgentWorkflowState>('state')).notes.length).toBeGreaterThan(0);
 
       await env.client.workflow.getHandle(workflowId).terminate('test finished');
       await playerO.terminate('test finished');

@@ -24,21 +24,12 @@ export interface PromptInput {
   target: PromptTarget;
   user: PromptUser;
   /**
-   * Set by an agent's workflow, never by a browser, when the turn is the agent acting on a change
-   * to the canvas and not on a message. `text` then says what the agent noticed.
+   * Set by an agent's workflow, never by a browser, when the turn is the agent looking at a change
+   * to the canvas and not answering a message. `text` then says what the agent noticed.
    */
   trigger?: 'change';
   /** With `trigger: 'change'`: what changed on the canvas, one sentence each. */
   changes?: string[];
-  /** With `trigger: 'change'`: the standing goal the canvas no longer meets. */
-  goal?: string;
-  /**
-   * Set by an agent's workflow: what the agent made of the canvas when it looked, before acting.
-   * It is given back to the agent with the request, so that it acts on what is there.
-   */
-  reading?: string;
-  /** Set by an agent's workflow: the agent's notes to itself about its own state, from earlier turns. */
-  notes?: string;
 }
 
 /** The name a turn carries when it was started by a change to the canvas, not by a person. */
@@ -109,7 +100,7 @@ export interface StoredTurn {
   actions: ActionEvent[];
   status: 'running' | 'completed' | 'failed';
   error?: string;
-  /** The agent started this turn itself, on a change to the canvas. */
+  /** The agent started this turn itself, on a change to the canvas. It may have found nothing to do. */
   trigger?: 'change';
 }
 

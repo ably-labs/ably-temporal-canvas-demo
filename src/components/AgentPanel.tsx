@@ -46,14 +46,14 @@ export function AgentPanel({ turns, emptyHint, placeholder, selectedCount, start
         {turns.map((turn) => (
           <article key={turn.id} className="space-y-2" data-testid="turn" data-status={turn.status}>
             {turn.trigger === 'change' ? (
-              // The agent started this turn itself: nobody asked, it noticed a change.
+              // The agent started this turn itself: nobody asked, the canvas changed. It may do nothing about it.
               <div className="rounded-lg border border-dashed border-violet-300 bg-violet-50 px-3 py-2 text-xs text-violet-900" data-testid="turn-noticed">
                 <p className="mb-0.5 flex items-center gap-1 font-semibold">
                   <svg viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={1.8} aria-hidden="true">
                     <path d="M1.5 10S4.5 4 10 4s8.5 6 8.5 6-3 6-8.5 6-8.5-6-8.5-6z" strokeLinejoin="round" />
                     <circle cx="10" cy="10" r="2.5" />
                   </svg>
-                  Acting on a change
+                  The canvas changed
                 </p>
                 <p data-testid="turn-prompt">{turn.prompt ?? '…'}</p>
               </div>

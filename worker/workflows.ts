@@ -17,13 +17,13 @@
  *      with deterministic operation ids, so a retry is not applied twice.
  *   3. The tool results go back to the model for the next step, until it answers with text.
  *
- * An agent on the canvas also acts without being asked. It restates its job as a standing goal:
- * the state of the canvas the job is there to bring about. While a canvas has agents on it, the
+ * An agent on the canvas also acts without being asked. While a canvas has agents on it, the
  * canvas's workflow runs one activity that subscribes to the canvas's LiveObjects state and
  * signals that workflow when the shapes change, whoever changed them. The canvas's workflow passes
  * the signal on to each agent. The agent then reads the canvas, works out what changed since it
- * last looked, and asks the model whether the canvas still meets its goal. Only if it does not
- * does the agent take a turn. It keeps notes about its own state between turns.
+ * last looked, and takes a turn: the model is told what changed, and decides what to do about it,
+ * if anything. What the agent goes by is its job, which is in its system prompt, and its chat.
+ * Nothing else is kept for it.
  *
  * Each workflow is also its conversation's store. It keeps each turn's prompt, reply and actions,
  * with the channel serial of the last message they account for. A client reads them with the
@@ -67,15 +67,9 @@ import {
 import {
   type AgentIdentity,
   buildCanvasUpdate,
-  buildGoalPrompt,
-  buildReactionDecisionPrompt,
-  buildSurveyPrompt,
   buildSystemPrompt,
   buildUserPrompt,
   describeShapeForModel,
-  parseGoal,
-  parseReactionDecision,
-  type StandingGoal,
 } from '../shared/agent-prompt.js';
 import { describeChanges, summariseChanges } from '../shared/canvas-diff.js';
 import { agentKey, type AgentStatus, type CanvasSnapshot, parseCanvas, type Shape, standBeside } from '../shared/canvas.js';
@@ -114,11 +108,8 @@ import {
 import { type AgentSuggestion, buildSuggestionPrompt, parseSuggestions, SUGGESTION_MODEL } from '../shared/suggestions.js';
 import type { CanvasActivities, StepToolCall, StreamStepResult } from './activities.js';
 
-/** The tool an agent keeps its notes with. It matches `REMEMBER_TOOL` in `tools.ts`, which a workflow cannot import. */
-const REMEMBER_TOOL = 'remember';
-/** The tool an agent sends a push notification with. It matches `NOTIFY_TOOL` in `tools.ts`. */
+/** The tool an agent sends a push notification with. It matches `NOTIFY_TOOL` in `tools.ts`, which a workflow cannot import. */
 const NOTIFY_TOOL = 'notify_person';
-const MAX_NOTES_LENGTH = 800;
 /** Said to an agent before its last step for a request, which has no tools. */
 const LAST_STEP_NOTE =
   'You have used all the steps you have for this request, so you cannot call tools again. Say in one or two sentences what you did, and what is left to do, if anything.';
@@ -167,21 +158,22 @@ export interface AgentWorkflowInput {
   canvasId: string;
   agentId: string;
   name: string;
+  /**
+   * What the agent was put on the canvas to do, in the words of whoever added it. It goes into the
+   * agent's system prompt, so it is in view however long the chat gets.
+   */
+  job: string;
   /** The agent's own channel, which carries its chat. */
   channelName: string;
   /** The canvas's channel, which holds the shapes and the agent's sprite in LiveObjects. */
   canvasChannelName: string;
-  /** Carried across continue-as-new. The first run starts with the agent's job in `pending`. */
+  /** Carried across continue-as-new. The first run starts with the agent's job in `pending`, as the first message of its chat. */
   conversation?: StoredConversation;
   pending?: PromptInput[];
   /** The canvas as the agent last accounted for it. Changes are worked out against it. */
   lastSeen?: CanvasSnapshot;
-  /** The agent's job, restated as the state of the canvas it keeps. */
-  goal?: StandingGoal;
   /** The model chosen for the agent. Unset, the worker's default is used. */
   model?: string;
-  /** The agent's notes to itself about its own state. */
-  notes?: string;
   /** The people who have asked the agent for something, and how to reach them off the canvas. */
   people?: Person[];
 }
@@ -189,15 +181,13 @@ export interface AgentWorkflowInput {
 export interface AgentWorkflowState {
   agentId: string;
   name: string;
+  job: string;
   channelName: string;
   activeTurnId: string | null;
   queued: number;
   completedTurns: number;
   conversation: StoredConversation;
-  /** The agent's standing goal, once it has worked one out from its job. */
-  goal?: StandingGoal;
   model?: string;
-  notes: string;
 }
 
 export interface AddAgentInput {
@@ -232,8 +222,8 @@ const MAX_STEPS = 6;
  * follow, such as solving a puzzle. It gets more steps for a request than the canvas's own agent.
  */
 const AGENT_MAX_STEPS = 40;
-/** How many earlier turns the model is shown. */
-const MODEL_HISTORY_TURNS = 6;
+/** How many earlier turns the model is shown. For an agent on the canvas they are all it remembers. */
+const MODEL_HISTORY_TURNS = 12;
 const TURNS_BEFORE_CONTINUE_AS_NEW = 40;
 /** How long an agent waits after a change before it looks, so a burst of edits is one change to it. */
 const SETTLE_MS = 1500;
@@ -253,7 +243,7 @@ const { beginTurn, prepareShapeCreate, abortStep } = proxyActivities<CanvasActiv
   retry: { maximumAttempts: 3 },
 });
 
-const { streamStep, askModel } = proxyActivities<CanvasActivities>({
+const { streamStep } = proxyActivities<CanvasActivities>({
   startToCloseTimeout: '3 minutes',
   heartbeatTimeout: '15 seconds',
   retry: { maximumAttempts: 3 },
@@ -374,8 +364,10 @@ export async function canvasWorkflow(input: CanvasWorkflowInput): Promise<{ comp
             canvasId: input.canvasId,
             agentId: agent.id,
             name: agent.name,
+            job: job.text,
             channelName: record.channelName,
             canvasChannelName: input.channelName,
+            // The job is also the first message of the agent's chat, and it starts on it at once.
             pending: [job],
             model: agent.model,
           },
@@ -494,8 +486,10 @@ export async function suggestAgentsWorkflow(input: SuggestAgentsInput): Promise<
 }
 
 /**
- * An agent on the canvas. It starts with its job as its first prompt, then waits for more.
- * Removing the agent cancels this workflow.
+ * An agent on the canvas. It starts on its job at once, then takes a turn for each message it is
+ * sent and for each change to the canvas. Removing the agent cancels this workflow.
+ *
+ * All it goes by is here: its job, and its chat. Its sprite in LiveObjects is only for drawing it.
  */
 export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
   const queue: PromptInput[] = [...(input.pending ?? [])];
@@ -503,9 +497,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
   let activeTurnId: string | null = null;
   let completedTurns = 0;
   let lastSeen = input.lastSeen;
-  let goal = input.goal;
   let model = input.model;
-  let notes = input.notes ?? '';
   let people = [...(input.people ?? [])];
   /** Tool calls the step that is streaming has passed on, for the turn to apply. */
   const incoming: ToolCallEvent[] = [];
@@ -530,30 +522,23 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
   setHandler(stateQuery, () => ({
     agentId: input.agentId,
     name: input.name,
+    job: input.job,
     channelName: input.channelName,
     activeTurnId,
     queued: queue.length,
     completedTurns,
     conversation: snapshotConversation(conversation),
-    goal,
     model,
-    notes,
   }));
   setHandler(conversationQuery, () => snapshotConversation(conversation));
 
   const context: TurnContext = {
     chatChannelName: input.channelName,
     canvasChannelName: input.canvasChannelName,
-    identity: { name: input.name, embodied: true },
+    identity: { name: input.name, embodied: true, job: input.job },
     actorKey: agentKey(input.agentId),
     incoming,
     modelId: () => model,
-    notes: {
-      read: () => notes,
-      write: (text) => {
-        notes = text;
-      },
-    },
     people: {
       canvasId: input.canvasId,
       agentId: input.agentId,
@@ -564,33 +549,6 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     },
   };
 
-  /** What people have asked the agent since its job, most recent last. */
-  const laterRequests = () =>
-    conversation.turns
-      .slice(1)
-      .filter((turn) => !turn.trigger)
-      .map((turn) => turn.prompt)
-      .slice(-4);
-
-  /**
-   * Restates the agent's job, and what it has been asked since, as a standing goal. The goal is
-   * also written to the agent's sprite, so people can see what it is keeping true.
-   */
-  const workOutGoal = async () => {
-    const job = conversation.turns[0]?.prompt;
-    if (!job) return;
-    try {
-      const question = buildGoalPrompt({ name: input.name, job, laterRequests: laterRequests() });
-      goal = parseGoal(await askModel({ ...question, modelId: model }), job);
-    } catch (error) {
-      if (isCancellation(error)) throw error;
-      log.warn('Could not work out a standing goal', { error: describeError(error) });
-      // Watch with the job as the goal: better to look when it is not needed than to miss a change.
-      goal = { watch: true, goal: job };
-    }
-    await updateActor(context, { goal: goal.watch ? goal.goal : '' });
-  };
-
   /**
    * Runs a turn, then accounts for it: what this agent did itself is not news to it. Its own
    * changes go on top of the canvas as it last accounted for it, and not the canvas as it is now,
@@ -598,57 +556,27 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
    */
   const takeTurn = async (prompt: PromptInput, baseline: CanvasSnapshot | undefined) => {
     activeTurnId = prompt.id;
-    // The first message is the agent's job. It studies the canvas before it starts on it.
-    const isJob = conversation.turns.length === 0 && !prompt.trigger;
-    const result = await runTurn(context, prompt, conversation, { studyCanvasFirst: isJob });
+    const result = await runTurn(context, prompt, conversation);
     activeTurnId = null;
     completedTurns += 1;
     conversation.turns = trimTurns(conversation.turns);
     const before = baseline ?? result.canvasAtStart;
     if (before) lastSeen = result.plans.reduce(applyPlan, before);
-    // A message can set the agent's job or change it, so its goal is worked out again.
-    if (!prompt.trigger) await workOutGoal();
   };
 
-  /** Looks at what changed, asks the model whether the canvas still meets the agent's goal, and acts if it does not. */
+  /**
+   * Works out what changed on the canvas since the agent last accounted for it, and takes a turn
+   * on it. What to do about the change, if anything, is for the model to decide in that turn.
+   */
   const lookAtCanvas = async () => {
     const now = parseCanvas(await ably.channels.get(input.canvasChannelName).object.get());
-    const standing = goal;
-    // The agent is not keeping watch: its job was done once and for all, or its first turn never
-    // got as far as reading the canvas. It does not look at changes, and no model is asked.
-    if (!lastSeen || !standing?.watch) {
-      lastSeen = now;
-      return;
-    }
-    // What changed since the agent last accounted for the canvas. Its own changes are already
-    // accounted for, so the watch telling it about them comes to nothing here.
-    const changes = describeChanges(lastSeen, now);
+    // The agent's own changes are already accounted for, so being told about them comes to nothing
+    // here. Without this an agent would set itself off with every change it made.
+    const changes = lastSeen ? describeChanges(lastSeen, now) : [];
     if (changes.length === 0) {
       lastSeen = now;
       return;
     }
-
-    await updateActor(context, { status: 'thinking', statusText: 'Looking at what changed' });
-    // If the question cannot be asked, act: the turn itself can still find nothing to do.
-    let act = true;
-    // What the agent found when it checked the canvas goes with it into the turn.
-    let reading: string | undefined;
-    try {
-      const question = buildReactionDecisionPrompt({ name: input.name, goal: standing.goal, notes, changes, canvas: now });
-      const decision = parseReactionDecision(await askModel({ ...question, modelId: model }));
-      act = decision.act;
-      reading = decision.reason || undefined;
-    } catch (error) {
-      if (isCancellation(error)) throw error;
-      log.warn('Could not decide whether to react to a change', { error: describeError(error) });
-    }
-    if (!act) {
-      // The canvas still meets the goal. Nothing goes in the agent's chat.
-      await updateActor(context, { status: 'idle', statusText: '' });
-      lastSeen = now;
-      return;
-    }
-
     const prompt: PromptInput = {
       id: uuid4(),
       text: summariseChanges(changes),
@@ -656,8 +584,6 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
       user: CANVAS_OBSERVER,
       trigger: 'change',
       changes,
-      goal: standing.goal,
-      ...(reading ? { reading } : {}),
     };
     await takeTurn(prompt, now);
   };
@@ -677,7 +603,7 @@ export async function agentWorkflow(input: AgentWorkflowInput): Promise<void> {
     }
 
     if (workflowInfo().continueAsNewSuggested || completedTurns >= TURNS_BEFORE_CONTINUE_AS_NEW) {
-      await continueAsNew<typeof agentWorkflow>({ ...input, conversation, pending: queue, lastSeen, goal, model, notes, people });
+      await continueAsNew<typeof agentWorkflow>({ ...input, conversation, pending: queue, lastSeen, model, people });
     }
   }
 }
@@ -695,8 +621,6 @@ interface TurnContext {
   incoming: ToolCallEvent[];
   /** The model chosen for the agent, read at each model call, so a change takes effect mid-turn. */
   modelId(): string | undefined;
-  /** The agent's notes to itself. Only agents on the canvas keep them. */
-  notes?: { read(): string; write(text: string): void };
   /**
    * The people who have asked the agent for something, and how to reach them once they have left
    * the canvas. Its presence makes the workflow notify anyone who leaves the canvas during a turn.
@@ -738,12 +662,7 @@ interface TurnResult {
  * ahead of the serial for a moment, and a rewind can deliver the message at the serial itself
  * again. Either way a client receives a message it already has, and ignores it.
  */
-async function runTurn(
-  context: TurnContext,
-  prompt: PromptInput,
-  conversation: StoredConversation,
-  options: { studyCanvasFirst?: boolean } = {},
-): Promise<TurnResult> {
+async function runTurn(context: TurnContext, prompt: PromptInput, conversation: StoredConversation): Promise<TurnResult> {
   const { chatChannelName, canvasChannelName } = context;
   const turnId = prompt.id;
   const canvasChannel = ably.channels.get(canvasChannelName);
@@ -771,16 +690,19 @@ async function runTurn(
   const atStart: Person[] = [];
   // The devices notified during the turn, by the agent itself or at the end of it.
   const notifiedDevices = new Set<string>();
+  // An agent takes a turn on every change to the canvas, and most of them ask nothing of it. A
+  // turn it started itself, in which it changed nothing, is not news to anyone who is away.
+  const isNews = () => !prompt.trigger || turnResult.plans.length > 0;
 
   /**
    * Tells everyone who cannot see how the turn went: the people the agent has worked for, and
    * anyone who was on the canvas when the turn began, who have the bell on and whose device has
    * nobody on the canvas now. This is done here, and not left to the model, so that it happens at
-   * the end of every turn, whoever or whatever started it. A device is told once in a turn: one
-   * the agent has notified already is not told again.
+   * the end of every turn that is news, whoever or whatever started it. A device is told once in a
+   * turn: one the agent has notified already is not told again.
    */
   const tellThoseAway = async (message: string): Promise<void> => {
-    if (!context.people) return;
+    if (!context.people || !isNews()) return;
     const nowPresent = await listPresent(canvasChannelName);
     // If presence cannot be read, nobody is notified: there is no telling who is away.
     if (!nowPresent) return;
@@ -822,26 +744,7 @@ async function runTurn(
     // snapshot has a place in time: before the agent's changes here, and after them further down.
     const system = buildSystemPrompt(collaborators, context.identity, [...new Set(away)]);
 
-    // An agent that has just been given its job looks at the canvas before it acts: it is asked
-    // what the shapes form and what the job needs that is already there, and its answer goes with
-    // the job. Without this it starts from the job, and makes things the canvas already has.
-    let reading = prompt.reading;
-    if (options.studyCanvasFirst) {
-      await updateActor(context, { status: 'thinking', statusText: 'Studying the canvas' });
-      try {
-        const question = buildSurveyPrompt({ name: context.identity.name, job: prompt.text, canvas });
-        reading = await askModel({ ...question, modelId: context.modelId() });
-      } catch (error) {
-        if (isCancellation(error)) throw error;
-        // The agent can still do its job from the list of shapes alone.
-        log.warn('Could not study the canvas before starting', { error: describeError(error) });
-      }
-    }
-
-    const messages: ModelMessage[] = [
-      ...historyMessages(earlier),
-      { role: 'user', content: buildUserPrompt({ ...prompt, reading, notes: context.notes?.read() }, canvas) },
-    ];
+    const messages: ModelMessage[] = [...historyMessages(earlier), { role: 'user', content: buildUserPrompt(prompt, canvas) }];
 
     const maxSteps = context.actorKey ? AGENT_MAX_STEPS : MAX_STEPS;
     for (; step < maxSteps; step++) {
@@ -865,19 +768,6 @@ async function runTurn(
         else heldSerials.push(serial);
       };
       const applyCall = async (call: StepToolCall): Promise<ToolResult> => {
-        if (call.toolName === REMEMBER_TOOL && context.notes) {
-          // The agent's notes to itself. They change nothing on the canvas, and are not an action in
-          // its chat: they are kept here, and shown on its sprite for people to read.
-          const text = String((call.input as { notes?: unknown } | null)?.notes ?? '').slice(0, MAX_NOTES_LENGTH);
-          context.notes.write(text);
-          await updateActor(context, { notes: text });
-          return {
-            type: 'tool-result',
-            toolCallId: call.toolCallId,
-            toolName: call.toolName,
-            output: { type: 'text', value: 'Saved. You will be given these notes the next time you look at the canvas.' },
-          };
-        }
         if (call.toolName === NOTIFY_TOOL && context.people) {
           // A push notification to someone who has left the canvas. It changes no shape, but it is
           // an action in the agent's chat, so everyone can see who was told what.
@@ -938,7 +828,7 @@ async function runTurn(
         messages,
         allowTools: step < maxSteps - 1,
         modelId: context.modelId(),
-        keepsNotes: context.notes !== undefined,
+        onCanvas: context.actorKey !== undefined,
       }).then(
         (value) => {
           result = value;
@@ -1037,13 +927,15 @@ async function runTurn(
 }
 
 /**
- * The earlier turns the model is shown: the most recent ones, and always the first. For an agent
- * on the canvas the first turn is its job, which has to stay in view however long the chat gets.
+ * The earlier turns the model is shown: the most recent ones. A turn an agent started itself on a
+ * change, and in which it did nothing, is left out. On a busy canvas there are many of them, and
+ * they would push what the agent was asked, and what it did, out of view.
  */
 function modelHistory(turns: StoredTurn[]): StoredTurn[] {
-  const finished = turns.filter((turn) => turn.status !== 'running');
-  if (finished.length <= MODEL_HISTORY_TURNS) return finished;
-  return [finished[0], ...finished.slice(-(MODEL_HISTORY_TURNS - 1))];
+  return turns
+    .filter((turn) => turn.status !== 'running')
+    .filter((turn) => !turn.trigger || turn.actions.some((action) => action.ok))
+    .slice(-MODEL_HISTORY_TURNS);
 }
 
 interface ActorUpdate {
@@ -1051,8 +943,6 @@ interface ActorUpdate {
   y?: number;
   status?: AgentStatus;
   statusText?: string;
-  goal?: string;
-  notes?: string;
 }
 
 /**
@@ -1271,7 +1161,8 @@ function historyMessages(turns: StoredTurn[]): ModelMessage[] {
     const done = turn.actions.filter((action) => action.ok).map((action) => action.summary);
     const reply = turn.status === 'failed' ? `(failed: ${turn.error ?? 'unknown error'})` : replyText(turn);
     return [
-      { role: 'user', content: `${turn.user.name} asked: ${turn.prompt}` },
+      // A turn the agent started itself has no person behind it: its prompt says what it noticed.
+      { role: 'user', content: turn.trigger ? `The canvas changed. ${turn.prompt}` : `${turn.user.name} asked: ${turn.prompt}` },
       {
         role: 'assistant',
         content: [reply, done.length > 0 ? `(Actions taken: ${done.join('; ')})` : ''].filter(Boolean).join(' ') || '(no reply)',

@@ -39,22 +39,13 @@ The toolbar above the canvas picks a tool, as in tldraw or Excalidraw. Each tool
 - **The form that adds an agent suggests agents for the canvas as it is.** On a noughts and crosses
   board it offers, for example, an opponent that plays O, a referee and a coach. On an empty canvas it
   offers things to start. If no suggestion arrives, it offers three fixed jobs.
-- **An agent studies the canvas before it starts.** When you add an agent, it first works out what
-  the shapes already on the canvas form, and which parts of its job are already there. Ask one to play
-  tic-tac-toe on a board you have drawn, and it uses your board. Its sprite shows "Studying the
-  canvas" while it looks.
-- **Agents keep their job true without being asked.** An agent restates its job as a standing goal,
-  shown at the top of its chat as "Keeping watch". "Order all shapes along the bottom from smallest
-  to largest" becomes "every shape sits in one row along the bottom, smallest to largest", so a shape
-  you add later is put in its place in the row. It looks at every change, and stays quiet when the
-  canvas still meets the goal. When it acts, its chat shows what it noticed. A job that is done once
-  and for all, such as "draw a house", is not watched. Tell an agent to stop watching, or give it a
-  new rule, and it works out its goal again.
+- **Agents act on every change to the canvas.** An agent is told each time the shapes change, and
+  takes a turn: it works out from its job and its chat what the change asks of it, and does it
+  without being asked. "Order all shapes along the bottom from smallest to largest" puts a shape you
+  add later in its place in the row. Most changes ask nothing of an agent, and it says so in a
+  sentence. Its chat shows each of these turns under "The canvas changed".
 - **The Canvas Agent** has no sprite. Its chat is the first tab of the panel, for questions and
   requests about the canvas as a whole.
-- **Agents keep notes.** An agent notes what the canvas does not show: which pieces are its own, what
-  it has done, what it is waiting for. The notes are shown at the top of its chat, and it reads them
-  every time it looks at the canvas again.
 - **Agents notify people who have left.** Press the bell in the header to turn notifications on for
   yourself. Every agent you have asked for something then sends you a push notification at the end
   of each of its turns while you are away from the canvas, with its closing words. You do not have
@@ -99,8 +90,8 @@ canvasWorkflow   canvas-<canvas>            channel ai:canvas-<canvas>
 ```
 
 - **Adding an agent**: the browser creates the sprite in LiveObjects and calls `POST /api/agents`,
-  which signals the canvas's workflow. The workflow starts the agent as a child workflow, with the job
-  as its first prompt.
+  which signals the canvas's workflow. The workflow starts the agent as a child workflow, which keeps
+  the job and takes it as the first message of its chat.
 - **Suggesting agents**: the browser calls `POST /api/suggestions` as soon as the Ask AI tool is
   chosen, so the suggestions are usually there before the form opens. While the tool or the form is
   in use, it asks again each time the canvas changes and then stays still for about a second, and
@@ -116,55 +107,49 @@ canvasWorkflow   canvas-<canvas>            channel ai:canvas-<canvas>
 - Children are started with the `ABANDON` parent close policy, so they keep running when the canvas's
   workflow continues as new. It reaches them by workflow id afterwards.
 
-## How an agent reads the canvas
+## What an agent goes by
 
-The model is given the canvas as a list of shapes with coordinates. Handed a job and that list
-together, it tends to start from the job ("tic-tac-toe: I need a board") and pass over what the list
-shows, four crossing lines for example. So an agent looks first, as a step of its own:
+An agent on the canvas goes by two things, and its workflow keeps both:
 
-- **When it is added.** Before the first step of its job, an activity asks the model what the shapes
-  form together, which things the job needs are already there, what is missing, and what the right
-  first move is, which may be to wait. The answer goes back to the model with the job.
-- **When the canvas changes.** The check against its standing goal, described below, already makes
-  it look. What it found there goes with it into the turn.
+- **Its job**, in the words of whoever added it. It is in the system prompt of every model call, so
+  it stays in view however long the chat gets.
+- **Its chat.** The job is also the first message of the chat, and the agent starts on it at once.
+  The model is shown the last 12 turns: what the agent was asked, what it noticed, what it said and
+  what it did. That is all it remembers.
 
-The job also says where the agent was put, and that this is not where to work. An agent is put on
-an empty spot, and "asked at x, y to play tic-tac-toe" reads as "set up a game at x, y".
+Nothing else is kept for an agent, and nothing but the model decides what it does. Its sprite in
+LiveObjects holds only what it takes to draw it: its name, colour, position and status.
+
+The model is given the canvas as a list of shapes with coordinates, at the start of each turn and
+again after its own changes. The first message also says where the agent was put, and that this is
+not where to work. An agent is put on an empty spot, and "asked at x, y to play tic-tac-toe" reads
+as "set up a game at x, y".
 
 ## How agents react to the canvas
 
-An agent does not judge whether a change is "relevant" to its instructions. It keeps a goal, watches
-the canvas for itself, and checks the canvas against the goal:
+The harness tells an agent that the canvas changed, and what changed. What to do about it is left
+to the model:
 
-1. **The agent works out a standing goal.** After its job, and after each later message, an activity
-   asks the model to restate the job as the state of the canvas it is there to bring about, in a
-   form that covers shapes added later, and to say whether later changes could make it untrue
-   (`watch`). The goal is kept in the workflow and written to the agent's sprite in LiveObjects.
-2. **The canvas is watched, once, for all its agents.** A workflow cannot hold a subscription, so the
+1. **The canvas is watched, once, for all its agents.** A workflow cannot hold a subscription, so the
    canvas's workflow runs a long-lived activity, `watchCanvas`, while there are agents on the canvas.
    It subscribes to the canvas's LiveObjects state on a realtime connection the worker keeps for
    this, and signals the canvas's workflow when the shapes or the background change, whoever changed
    them: a person, an agent, the Canvas Agent or a script. Changes to the agents' sprites do not
    count. The canvas's workflow signals each agent's workflow in turn. So a canvas has one
    subscription, however many agents are on it.
-3. **The agent works out what changed.** It waits a moment for a burst of edits to finish, reads the
+2. **The agent works out what changed.** It waits a moment for a burst of edits to finish, reads the
    canvas through the Temporal plugin, and compares it with the canvas as it last accounted for it
    (`shared/canvas-diff.ts`). Its own changes are already accounted for, so hearing about them comes
-   to nothing. An agent that is not watching stops here, and no model is called.
-4. **The agent checks the canvas against its goal.** An activity asks the model: does the canvas, as
-   it is now, meet the goal? It is given the agent's notes, and what changed. It ends with
-   `DECISION: ACT` or `DECISION: IGNORE`. Nothing goes to the chat for this.
-5. **Only on `ACT` does the agent take a turn**, the same streamed agent loop as for a message, told
-   its goal, its notes, what changed and what it found when it checked. Its chat shows the turn as
-   "Acting on a change".
+   to nothing, and no model is called. Without this an agent would set itself off.
+3. **The agent takes a turn on the change**, the same streamed agent loop as for a message. The model
+   is told that nobody is asking, what changed, and the canvas as it is now. It acts, or says in a
+   sentence that there is nothing for it to do. Its chat shows the turn under "The canvas changed".
 
-Why a goal: "does this change matter to *order all shapes along the bottom*?" invites the answer
-"no, I already did that". "Is every shape in the row?" has an answer that can be checked, and a new
-shape outside the row makes it no.
+Two things follow from a turn that did nothing, and they are the only rules the harness adds:
 
-When in doubt the agent leans towards acting. A goal that cannot be worked out falls back to
-watching with the job as the goal, and a check with no clear decision counts as `ACT`, because the
-turn that follows can still find nothing to do, while a missed change is the agent failing at its job.
+- Nobody who is away is notified of it.
+- It is left out of the turns the model is shown later. On a busy canvas there are many of them, and
+  they would push what the agent was asked, and what it did, out of view.
 
 ### The watching activity
 
@@ -178,16 +163,8 @@ turn that follows can still find nothing to do, while a missed change is the age
   agent looks.
 - Every change adds to the history of the canvas's workflow: the signal, and one signal to each
   agent. The workflow continues as new when Temporal suggests it, and starts the watch again.
-- Agents can set each other off, and nothing limits that. Two agents with goals that clash will keep
+- Agents can set each other off, and nothing limits that. Two agents with jobs that clash will keep
   undoing each other until one is removed.
-
-### An agent's notes
-
-The canvas shows where things are, not what they mean to an agent. Deciding whose turn it is from
-the positions of nine pieces, afresh each time, goes wrong. So an agent on the canvas has a
-`remember` tool: it saves notes to itself ("I am X. I have played the centre and a corner. I am
-waiting for O."), which replace its earlier ones. The workflow keeps them, writes them to the agent's
-sprite for people to read, and gives them back with every check and every turn.
 
 ### Notifying someone who has left
 
@@ -332,7 +309,7 @@ moment before its serial moves, and Ably can deliver the message at the rewind s
 so the browser may see a message the stored turns already account for.
 
 The workflow keeps the last 50 turns, carries them across continue-as-new, and no longer completes
-when it is idle, because completing would drop the conversation. The model is shown the last 6 turns.
+when it is idle, because completing would drop the conversation. The model is shown the last 12 turns.
 
 ## Run it locally
 
@@ -441,12 +418,14 @@ tests/      Unit and integration tests
 - Each canvas with agents on it holds one activity open for as long as it has any, and the worker
   one more realtime connection for all of them. If the canvas's workflow is terminated, its agents
   go on answering messages but no longer hear of changes to the canvas.
-- Every change to the shapes costs one short model call for each agent on the canvas that is keeping
-  watch, to check the canvas against its goal. Each message to an agent costs one more, to work out
-  its goal again.
-- An agent that keeps a goal undoes edits that break it. Ask it to recolour a shape and then
-  recolour the shape yourself, and it may change it back, unless its goal was only about that one
-  moment. Tell it to stop watching if that is not what you want.
+- Every change to the shapes costs a turn of the model for each agent on the canvas, also when the
+  agent then does nothing. A busy canvas with several agents makes many model calls.
+- An agent remembers only its job and the last 12 turns of its chat in which something was asked or
+  done. A rule you give it in the chat is forgotten once it is further back than that. Put what it
+  must always keep to in its job.
+- An agent whose job is a rule undoes edits that break it. Ask it to recolour a shape and then
+  recolour the shape yourself, and it may change it back. Tell it in its chat if that is not what
+  you want.
 
 ## Licence
 

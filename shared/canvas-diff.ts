@@ -63,7 +63,7 @@ export function describeChanges(before: CanvasSnapshot, after: CanvasSnapshot): 
   return [...changes.slice(0, MAX_LISTED), `And ${changes.length - MAX_LISTED} more changes.`];
 }
 
-/** A short line for the chat about a change an agent has decided to act on. */
+/** A short line for the chat about a change an agent is looking at. */
 export function summariseChanges(described: string[]): string {
   // Shape ids are for the model. People reading the chat do not need them.
   const changes = described.map((change) => change.replace(/ \(id "[^"]*"\)/g, ''));

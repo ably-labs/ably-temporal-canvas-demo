@@ -57,7 +57,8 @@ export type AgentStatus = 'idle' | 'thinking' | 'working';
 
 /**
  * An agent as an actor on the canvas, stored in LiveObjects under `agent_<id>` on the channel
- * object, beside the shapes. Its workflow moves it and sets its status as it works.
+ * object, beside the shapes. Its workflow moves it and sets its status as it works. It holds only
+ * what it takes to draw the agent: what the agent is there to do is kept by its workflow.
  */
 export interface AgentActor {
   id: string;
@@ -68,12 +69,8 @@ export interface AgentActor {
   status: AgentStatus;
   /** What the agent is doing, in a few words, shown under its sprite. */
   statusText: string;
-  /** The standing goal the agent keeps true as the canvas changes. Empty when it is not watching. */
-  goal: string;
   /** The id of the model the agent uses. Empty for the default. */
   model: string;
-  /** The agent's notes to itself about its own state, kept between turns. */
-  notes: string;
 }
 
 /** The key on the channel object that holds the model chosen for the canvas's own agent. */
@@ -229,9 +226,7 @@ export function parseAgents(root: unknown): AgentActor[] {
       color: isHexColor(actor.color) ? actor.color : '#8b5cf6',
       status: AGENT_STATUSES.includes(actor.status as AgentStatus) ? (actor.status as AgentStatus) : 'idle',
       statusText: typeof actor.statusText === 'string' ? actor.statusText : '',
-      goal: typeof actor.goal === 'string' ? actor.goal : '',
       model: typeof actor.model === 'string' ? actor.model : '',
-      notes: typeof actor.notes === 'string' ? actor.notes : '',
     });
   }
   return agents.sort((a, b) => a.id.localeCompare(b.id));

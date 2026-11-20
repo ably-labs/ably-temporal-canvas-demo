@@ -157,17 +157,15 @@ describe('agents on the canvas', () => {
       color: '#ef4444',
       status: 'working',
       statusText: 'Drawing a circle',
-      goal: 'Circles stay red.',
       model: 'anthropic/claude-haiku-5.5',
-      notes: 'Two circles so far.',
     },
     agent_a1: { name: 'Pixel', x: 9000, y: -5, color: 'nope', status: 'dancing' },
   };
 
   it('reads agents from the channel object, beside the shapes, in a stable order', () => {
     expect(parseAgents(root)).toEqual([
-      { id: 'a1', name: 'Pixel', x: 1200, y: 0, color: '#8b5cf6', status: 'idle', statusText: '', goal: '', model: '', notes: '' },
-      { id: 'b2', name: 'Dot', x: 300, y: 200, color: '#ef4444', status: 'working', statusText: 'Drawing a circle', goal: 'Circles stay red.', model: 'anthropic/claude-haiku-5.5', notes: 'Two circles so far.' },
+      { id: 'a1', name: 'Pixel', x: 1200, y: 0, color: '#8b5cf6', status: 'idle', statusText: '', model: '' },
+      { id: 'b2', name: 'Dot', x: 300, y: 200, color: '#ef4444', status: 'working', statusText: 'Drawing a circle', model: 'anthropic/claude-haiku-5.5' },
     ]);
     expect(parseAgents(undefined)).toEqual([]);
   });
@@ -313,12 +311,12 @@ describe('agent prompts', () => {
     expect(request).toContain('about all of them');
   });
 
-  it('tells an agent on the canvas who it is and that its first message is its job', () => {
-    const system = buildSystemPrompt([], { name: 'Pixel', embodied: true });
+  it('tells an agent on the canvas who it is and what its job is', () => {
+    const system = buildSystemPrompt([], { name: 'Pixel', embodied: true, job: 'Keep every rectangle red.' });
     expect(system).toContain('You are Pixel');
-    expect(system).toContain('first message of this conversation is the job');
+    expect(system).toContain('Keep every rectangle red.');
     expect(buildSystemPrompt([])).toContain('You are Canvas Agent');
-    expect(buildSystemPrompt([])).not.toContain('first message of this conversation');
+    expect(buildSystemPrompt([])).not.toContain('Your job');
   });
 
   it('labels the canvas after tool calls as already including the agent\'s own changes', () => {
